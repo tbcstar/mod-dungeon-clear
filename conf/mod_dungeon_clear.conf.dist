@@ -722,6 +722,116 @@ DungeonClear.BossEngageRangeCap = 30.0
 DungeonClear.TrashWidthFloor = 8.0
 DungeonClear.TrashWidthCap = 30.0
 
+#
+#    DungeonClear.HazardVacate
+#        Master toggle for actively moving a party bot OUT of an unfightable
+#        persistent-pulse creature instead of standing in it: the Arcatraz
+#        "Destroyed Sentinel" (21761), summoned at a Sentinel's corpse,
+#        NOT_SELECTABLE, pulsing 15yd every 1s until it despawns. With this on,
+#        any member standing in the pulse walks clear and the run then advances
+#        past the corpse. Off leaves bots standing on the corpse taking the
+#        pulse, which usually ends the run. The per-map emitter rows live in
+#        DcHazardRegistry; see DungeonClearHazardVacate{Trigger,Action}.
+#            0 = off (stand in the pulse)
+#            1 = on
+#
+#        Default: 1
+#
+
+DungeonClear.HazardVacate = 1
+
+#
+#    BLACKWING LAIR, THE SUPPRESSION ROOMS TRANSIT
+#
+#    The Suppression Rooms leg holds 160 whelps on a 30s respawn, and every
+#    straggler independently holds the WHOLE raid in combat, which leaves the
+#    run with no driver at all. These keys are the knobs of that leg's transit
+#    driver; nothing else in the module reads them, and on every other map they
+#    are inert.
+#
+#    None of them has a ".Raid" value: the leg is raid-only, so these numbers
+#    already are the raid numbers, and they are deliberately NOT scaled the way
+#    PartyMaxSpread is (25 -> 40 Raid).
+#
+
+#
+#    DungeonClear.SuppressionTransit
+#        Master switch and rollback for the transit. Off keeps the route and the
+#        whelp target rows (a route is data, and the whelp rows only remove
+#        targets) and makes the leg behave exactly as it did before the transit
+#        existed: the party walks it at ordinary spread.
+#            0 = off
+#            1 = on
+#
+#        Default: 1
+#
+
+DungeonClear.SuppressionTransit = 1
+
+#
+#    DungeonClear.TransitPackLeash
+#        How far (yards) off the leader's route cursor a member may be before the
+#        pack rung walks it back in. 25 is the ordinary party spread and it is
+#        the right order of magnitude here too: it is about the width of the
+#        cylinder of the room the raid sweeps. On this leg the length IS the
+#        failure (the whelps are the problem, and a straggler holds the party in
+#        combat), so the number stays tight; the pack rung is inert inside the
+#        leash, so a bot in position costs nothing. Range 10-60.
+#
+#        Default: 25.0
+#
+
+DungeonClear.TransitPackLeash = 25.0
+
+#
+#    DungeonClear.TransitGatherRadius / .TransitGatherQuorum /
+#    .TransitGatherTimeoutMs
+#        The gather gate at the staging point, the one place on this leg the raid
+#        can wait for stragglers for free (nearest whelp 40.8yd, nearest device
+#        50.1yd). Radius is the ball the raid enters the gauntlet as: 20 is
+#        tighter than PartyMaxSpread on purpose, because a wide ball sweeps more
+#        of a room whose spawns are the problem. Quorum 0.85 rather than 1.0 for
+#        the reason RaidReadyQuorumPct exists - one bot that cannot path in must
+#        not hold thirty-nine at the door. The timeout is the backstop under
+#        both: on expiry the crossing starts anyway and says so.
+#            Radius range 8-60, quorum 0.5-1.0, timeout 10000-300000 ms.
+#
+#        Defaults: 20.0 / 0.85 / 60000
+#
+
+DungeonClear.TransitGatherRadius = 20.0
+DungeonClear.TransitGatherQuorum = 0.85
+DungeonClear.TransitGatherTimeoutMs = 60000
+
+#
+#    DungeonClear.TransitEliteHoldRadius
+#        How close (yards) an elite has to be before the driver stands and fights
+#        it instead of walking past. 20 is a little over the aggro band of the
+#        level-61/62 elites on this leg, so the hold arms as the pack pulls them
+#        rather than after they are already in the middle of the column (the six
+#        Taskmasters on the ramp cannot be walked past at all). 0 disables the
+#        hold without disabling anything else. Range 0-60.
+#
+#        Default: 20.0
+#
+
+DungeonClear.TransitEliteHoldRadius = 20.0
+
+#
+#    DungeonClear.TransitDisarmHoldRadius
+#        How close (yards) an ARMED Suppression Device has to be before the
+#        driver spends a tick letting mod-playerbots' disarm rung fire. 15 is
+#        that rung's own reach (BwlTurnOffSuppressionDeviceAction), so a wider
+#        number holds for devices it will not take and a narrower one walks past
+#        devices it would have. 0 disables the hold without disabling the
+#        disarm: the rung still fires whenever it wins a tick of its own.
+#        Range 0-30.
+#
+#        Default: 15.0
+#
+
+DungeonClear.TransitDisarmHoldRadius = 15.0
+
 ########################################
 # DEBUGGING SETTINGS
 ########################################

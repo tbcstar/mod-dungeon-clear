@@ -1,4 +1,9 @@
 /*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
+ * and/or modify it under version 3 of the License, or (at your option), any later version.
+ */
+
+/*
  * mod-dungeon-clear — DcSettingsRegistry.h
  *
  * The single source of truth for every DungeonClear tunable. Each row pairs a

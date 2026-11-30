@@ -1,4 +1,9 @@
 /*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
+ * and/or modify it under version 3 of the License, or (at your option), any later version.
+ */
+
+/*
  * mod-dungeon-clear — DungeonClearModule.cpp
  *
  * MASTER SWITCH: everything below is gated on `DungeonClear.Enable` (conf,
@@ -1025,8 +1030,9 @@ public:
 // Shade's own death (its OnUnitDeath handles only Jammal'an), and we can't patch
 // core, so do that cleanup here: when the Shade of Eranikus dies, evade every
 // still-stranded awakened dragonkin so the party drops combat and the run
-// continues. Scoped strictly to the Shade's death on map 109; universal (helps
-// real players too), not gated on DungeonClear.
+// continues. Scoped strictly to the Shade's death on map 109, and, like every
+// other hook in this module, gated on DungeonClear.Enable: with the module
+// switched off the stock behaviour (the stranded combat) is what you get.
 class DungeonClearEranikusCombatReleaseScript : public UnitScript
 {
 public:

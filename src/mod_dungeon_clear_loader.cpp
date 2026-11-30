@@ -1,4 +1,9 @@
 /*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
+ * and/or modify it under version 3 of the License, or (at your option), any later version.
+ */
+
+/*
  * mod-dungeon-clear — module entry point.
  *
  * The function name must be Addmod_dungeon_clearScripts() so AzerothCore's
