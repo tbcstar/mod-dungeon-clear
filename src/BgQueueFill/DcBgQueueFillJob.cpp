@@ -1252,8 +1252,7 @@ void DcBgQueueFillJob::TickReleasing()
     if (_notifyPlayer)
         if (Player* const player = FindPlayer())
             ChatHandler(player->GetSession())
-                .PSendSysMessage("|cffff8000[Battleground]|r Could not fill your battleground this "
-                                 "time — you are still queued normally.");
+                .PSendSysMessage("|cffff8000[战场]|r 这次没能填满你的战场——你仍排在正常队列中。");
 
     LOG_INFO("playerbots.dungeonclear.queuefill",
              "BGQUEUEFILL {} released after {}s — {} (bots queued: Alliance {}, Horde {})", _id,

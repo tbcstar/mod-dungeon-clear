@@ -1340,8 +1340,7 @@ void DcDungeonQueueFillJob::TickReleasing()
     if (_notifyPlayer)
         if (Player* const player = FindPlayer())
             ChatHandler(player->GetSession())
-                .PSendSysMessage("|cffff8000[Dungeon Finder]|r Could not fill your group this "
-                                 "time — you are still queued normally.");
+                .PSendSysMessage("|cffff8000[地下城查找器]|r 这次没能填满你的队伍——你仍排在正常队列中。");
 
     // A release the player was told about is a failure they saw: WARN, so the
     // reason survives the default Logger.playerbots level.
