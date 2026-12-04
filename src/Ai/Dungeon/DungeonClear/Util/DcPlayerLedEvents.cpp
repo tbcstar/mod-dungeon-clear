@@ -543,6 +543,6 @@ bool DcGoPlayerLedAction::Execute(Event event)
     if (DcPlayerLed::Leader(bot) != owner || !DcPlayerLedEvents::CanOrderGo(owner))
         return false;
     if (DcPlayerLedEvents::OrderGo(owner))
-        bot->Whisper("[DC] Go: starting the event.", LANG_UNIVERSAL, owner);
+        bot->Whisper("[DC] 出发：正在开始事件。", LANG_UNIVERSAL, owner);
     return true;
 }
