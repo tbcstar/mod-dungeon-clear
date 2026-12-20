@@ -174,6 +174,32 @@ namespace DcDungeonQueueFillPlanner
         return enable || maxHumansOnline > 0;
     }
 
+    // The notice a player gets when a fill gives up: they stay in the real
+    // queue and are told why in a few plain words, so a failure can be
+    // understood without the server log. An empty reason keeps the bare
+    // sentence. Pure, for the tests.
+    inline std::string FailureNotice(std::string const& reason)
+    {
+        std::string out = "|cffff8000[地下城查找器]|r 这次没能填满你的队伍";
+        if (!reason.empty())
+            out += "（" + reason + "）";
+        out += " —— 你仍排在正常队列中。";
+        return out;
+    }
+
+    // "no bot can play tank" from a role token ("tank" | "heal" | "dps").
+    inline std::string NoBotForRole(std::string const& role)
+    {
+        std::string const word = role == "heal" ? "治疗" : role == "dps" ? "输出" : role == "tank" ? "坦克" : role;
+        return "没机器人能担任" + word;
+    }
+
+    // "no group proposal in 120 s".
+    inline std::string NoProposalIn(std::uint32_t seconds)
+    {
+        return std::to_string(seconds) + " 秒内没有队伍提案";
+    }
+
     // Role token -> the single role bit. kRoleNone for an unknown token.
     std::uint8_t MaskForRole(char const* role);
 

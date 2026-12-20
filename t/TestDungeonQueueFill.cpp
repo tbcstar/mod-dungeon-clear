@@ -777,3 +777,21 @@ TEST(DcDungeonQueueFillPlanner, ThresholdOfOneMeansNoOneElseOnline)
     EXPECT_FALSE(FillOpen(false, 1, 1));
     EXPECT_TRUE(FillOpen(false, 2, 1));
 }
+
+// The failure notice tells the player why, in plain words, and keeps the
+// sentence they knew when there is no reason to give.
+TEST(DcDungeonQueueFillPlanner, FailureNoticeCarriesThePlayerReason)
+{
+    EXPECT_EQ(FailureNotice(NoProposalIn(120)),
+    "|cffff8000[地下城查找器]|r 这次没能填满你的队伍（120 秒内没有队伍提案）"
+    " —— 你仍排在正常队列中。");
+    EXPECT_EQ(FailureNotice(""),
+    "|cffff8000[地下城查找器]|r 这次没能填满你的队伍 —— 你仍排在正常队列中。");
+}
+
+TEST(DcDungeonQueueFillPlanner, NoBotForRoleNamesTheRoleInPlainWords)
+{
+    EXPECT_EQ(NoBotForRole("tank"), "没机器人能担任坦克");
+    EXPECT_EQ(NoBotForRole("heal"), "没机器人能担任治疗");
+    EXPECT_EQ(NoBotForRole("dps"), "没机器人能担任输出");
+}
