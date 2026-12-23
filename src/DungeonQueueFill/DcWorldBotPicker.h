@@ -116,7 +116,7 @@ namespace DcWorldBotPicker
                                   std::vector<Candidate> const& candidates, Want const& want,
                                   std::uint32_t seed);
 
-    // The line the player reads for a world bot that joins (English, one sentence).
+    // The line the player reads for a world bot that joins (zh-CN, one sentence).
     std::string JoinNotice(std::string const& botName, bool fromPlayerGuild, std::string const& guildName);
 }
 

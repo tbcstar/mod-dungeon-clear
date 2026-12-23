@@ -223,8 +223,8 @@ TEST(DcWorldBotPicker, TheSeedBreaksTiesAndReplays)
 TEST(DcWorldBotPicker, TheJoinNoticeSaysTheBotComesAsItIs)
 {
     EXPECT_EQ(JoinNotice("Thrall", true, "Horde"),
-              "Thrall from your guild joins your group with their own level and gear.");
+              "Thrall（来自你的公会）加入了你的队伍，将保持自己的等级和装备。");
     EXPECT_EQ(JoinNotice("Jaina", false, "Kirin Tor"),
-              "Jaina from <Kirin Tor> joins your group with their own level and gear.");
-    EXPECT_EQ(JoinNotice("Rexxar", false, ""), "Rexxar joins your group with their own level and gear.");
+              "Jaina（来自 <Kirin Tor>）加入了你的队伍，将保持自己的等级和装备。");
+    EXPECT_EQ(JoinNotice("Rexxar", false, ""), "Rexxar加入了你的队伍，将保持自己的等级和装备。");
 }

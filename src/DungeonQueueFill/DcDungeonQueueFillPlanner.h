@@ -207,8 +207,8 @@ namespace DcDungeonQueueFillPlanner
     // "this is a self-found realm and no reserve bot is between level 18 and 23".
     inline std::string NoSelfFoundBotInBand(std::uint32_t lo, std::uint32_t hi)
     {
-        return "this is a self-found realm and no reserve bot is between level " + std::to_string(lo) + " and " +
-               std::to_string(hi);
+        return "这是自给自足模式的服务器，后备池里没有 " + std::to_string(lo) + " 到 " + std::to_string(hi) +
+               " 级的机器人";
     }
 
     // "no group proposal in 120 s".

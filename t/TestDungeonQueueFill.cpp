@@ -806,6 +806,6 @@ TEST(DcDungeonQueueFillPlanner, SelfFoundReserveMustAlreadyBeInTheBand)
     EXPECT_TRUE(ReserveLevelFits(true, 23, 18, 23));
     EXPECT_TRUE(ReserveLevelFits(false, 1, 18, 23));
     EXPECT_EQ(FailureNotice(NoSelfFoundBotInBand(18, 23)),
-              "|cffff8000[Dungeon Finder]|r Could not fill your group this time (this is a self-found realm and no "
-              "reserve bot is between level 18 and 23) \xe2\x80\x94 you are still queued normally.");
+              "|cffff8000[地下城查找器]|r 这次没能填满你的队伍（这是自给自足模式的服务器，后备池里没有 18 到 23 级的机器人）"
+              " —— 你仍排在正常队列中。");
 }

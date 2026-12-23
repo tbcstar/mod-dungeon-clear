@@ -2266,49 +2266,46 @@ DungeonClear.DungeonQueueFill.LogoutOnRelease = 1
 
 #
 #    DungeonClear.DungeonQueueFill.WorldBots
-#        Where the fill looks for bots before the addclass reserve.
-#        0 = the reserve only.
-#        1 = first free bots already online in the queuing player's guild, then
-#            in the guild named by DungeonQueueFill.PreferGuild.
-#        2 = as 1, then any free bot of the player's faction already online.
-#        A bot taken from the world comes as it is: its level, talents, gear,
-#        guild and position are never changed. A bot that does not fit the
-#        dungeon (level outside its range, no spec for the missing role, in a
-#        group, an instance, a fight or a queue, or busy for the bot module)
-#        is passed over, and the role goes to the reserve. It is not logged
-#        out when the player leaves: it walks back into its own life.
-#        What it is given, on every realm, Squid World and self-found mode
-#        included: the dungeon's entry requirements it lacks (the attunement
-#        quests marked done, achievements, key items: they last), and full
-#        health; a death knight that never finished its starting chain has
-#        it credited, as every filled bot does. Its level, talents, gear and
-#        guild are never changed.
-#        Known limit: the queue matches the bots one by one, so a world bot
-#        may be matched into ANOTHER player's group. It then stays there
-#        (pulling it out would break that player's dungeon) and its loan
-#        runs until it expires, two hours at most.
+#        补位在动用 addclass 后备池之前，先去哪里找机器人。
+#        0 = 只用后备池。
+#        1 = 先找排队玩家所在公会中已在线的空闲机器人，再找
+#            DungeonQueueFill.PreferGuild 指定的公会。
+#        2 = 同 1；若仍不够，再找玩家阵营中任意一名已在线的空闲机器人。
+#        从世界中借来的机器人会保持原样加入：其等级、天赋、装备、
+#        公会和位置都不会被改动。不适合该地下城的机器人（等级不在
+#        范围内、缺少所缺职责的天赋、已在队伍/副本/战斗/队列中，
+#        或正被机器人模块占用）会被跳过，该职责改由后备池补上。
+#        玩家离开时它不会被登出：它会回归自己的生活。
+#        所有服务器（包括 Squid World 和自给自足模式）都会为它补上
+#        缺少的地下城进入条件（已标记完成的入门任务、成就、关键物品：
+#        这些都会保留），并补满生命值；未完成新手任务链的死亡骑士
+#        也会像其他被补位的机器人一样被补齐。它的等级、天赋、装备
+#        和公会始终不会被改动。
+#        已知限制：队列逐个匹配机器人，因此世界机器人可能被匹配进
+#        另一名玩家的队伍。它会留在那里（把它拉走会破坏那名玩家的
+#        地下城），其借用会一直持续到到期为止，最多两小时。
 #
-#        Default: 0
+#        默认：0
 #
 
 DungeonClear.DungeonQueueFill.WorldBots = 0
 
 #
 #    DungeonClear.DungeonQueueFill.PreferGuild
-#        The name of a guild whose online bots are asked after the player's
-#        own guild (WorldBots 1 or 2). Empty: none.
+#        在玩家自己的公会之后，还要向哪个公会的在线机器人发出邀请
+#        （WorldBots 为 1 或 2 时）。留空表示不指定。
 #
-#        Default: ""
+#        默认：""
 #
 
 DungeonClear.DungeonQueueFill.PreferGuild = ""
 
 #
 #    DungeonClear.DungeonQueueFill.WorldBotCooldown
-#        Seconds a world bot rests after a fill lent it, before another fill
-#        may take it, so a busy queue does not empty a guild.
+#        一次补位借用世界机器人后，它需要休息多少秒才能被再次
+#        借用，以免繁忙的队列把某个公会的机器人借空。
 #
-#        Default: 600
+#        默认：600
 #
 
 DungeonClear.DungeonQueueFill.WorldBotCooldown = 600

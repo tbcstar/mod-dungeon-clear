@@ -161,9 +161,9 @@ namespace DcWorldBotPicker
     {
         std::string from;
         if (fromPlayerGuild)
-            from = " from your guild";
+            from = "（来自你的公会）";
         else if (!guildName.empty())
-            from = " from <" + guildName + ">";
-        return botName + from + " joins your group with their own level and gear.";
+            from = "（来自 <" + guildName + ">）";
+        return botName + from + "加入了你的队伍，将保持自己的等级和装备。";
     }
 }
