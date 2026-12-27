@@ -11,6 +11,7 @@
 #include "MovementActions.h"
 #include "Position.h"
 #include "Ai/Dungeon/DungeonClear/DcApproachState.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcFarFight.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcPbCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonClearApproach.h"
 #include "Ai/Dungeon/DungeonClear/Util/DungeonPathFollower.h"
@@ -56,6 +57,9 @@ protected:
                   bool normal_only = false, bool exact_waypoint = false,
                   MovementPriority priority = MovementPriority::MOVEMENT_NORMAL, bool lessDelay = false,
                   bool backwards = false, bool ignoreEnemyTargets = true);
+
+    // Why the last DcMoveTo was refused and left the bot standing; nullptr otherwise.
+    char const* lastRefusal = nullptr;
 
     // Would the movement arbiter refuse a move at `prio` right now? The one
     // question every own-the-tick guard asks, spelled once for both sides of
@@ -1137,6 +1141,22 @@ private:
     // The flagged groupmate the groupmate fallback last yielded beside — the latch
     // half of DC_LEADER_ASSIST_COLOCATED_RELEASE's hysteresis.
     ObjectGuid _colocatedFighter;
+
+    // getMSTime() of the last tick this rung walked the tank, 0 = not walking it.
+    // See DungeonClearMath::LeaderAssistOwnsTheWalk.
+    uint32 _walkMs = 0;
+
+    // The far enemy the tank set out for, empty = none. See DcFarFight.
+    ObjectGuid _farFight;
+    float _farMaxWalk = 0.0f;  // the longest way to it, from where the tank set out
+    // When the way was last asked about, and the enemy it was free to (empty = none).
+    uint32 _farCheckMs = 0;
+    ObjectGuid _farClear;
+    DcFarFight::Walk _farWalk;
+    // The same question for a fight near the tank but out of its sight.
+    uint32 _nearCheckMs = 0;
+    bool _nearWayOpen = true;
+    DcFarFight::Refusal _nearRefusal;
 };
 
 #endif

@@ -12,6 +12,8 @@
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcCombatFlag.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcLeaderSignal.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPlayerbotCompat.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
@@ -61,7 +63,7 @@ namespace
         for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player const* member = ref->GetSource();
-            if (member && member != p && member->GetMapId() == p->GetMapId() &&
+            if (member && member != p && DcPartyState::SameInstance(member, p) &&
                 member->isDead() && member->isResurrectRequestedBy(p->GetGUID()))
                 return true;
         }
@@ -94,11 +96,11 @@ namespace
                 return false;
             default:
                 // Any other class counts when it knows a resurrect of its own —
-                // custom classes on forks (Conquest of Azeroth's classes 12-32:
+                // custom classes (Conquest of Azeroth's classes 12-32:
                 // Revivify, Phoenix Rebirth, Reclaim Soul, ...). Without this a
                 // party made of them never has a rezzer, and every non-wipe
                 // death ends the run as NoRezzer. `default:` rather than a
-                // `>= MAX_CLASSES` test, since a fork that adds classes has
+                // `>= MAX_CLASSES` test, since a core that adds classes has
                 // usually raised MAX_CLASSES.
                 return DcRezRecovery::KnownResurrectSpell(p) != nullptr ||
                        HoldsResurrectOffer(p);
@@ -182,10 +184,22 @@ namespace
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
+            if (!DcPartyState::SameInstance(member, bot))
                 continue;
             add(member);
         }
+    }
+
+    // The dead bot that may come back from the entrance (DungeonClear.RezzerReturn, five-mans), -1 for none. A
+    // player's own character is never raised nor moved for them.
+    int Returner(Player* bot, std::vector<Member> members, std::vector<Player*> const& players, DcRunState const& run,
+                 uint32 now)
+    {
+        if (!bot->GetMap() || bot->GetMap()->IsRaid() || !DcSettings::GetBool(bot, "RezzerReturn"))
+            return -1;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            members[i].isBot = members[i].isBot && !DcPlayerbotCompat::IsSelfBot(players[i]);
+        return DcRezDecision::PickReturner(members, now, run.rezzerReturnMs);
     }
 
     // Instantaneous "is the party fighting" read for the clock freeze. The
@@ -239,7 +253,7 @@ namespace
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
+            if (!DcPartyState::SameInstance(member, bot))
                 continue;
             if (DcCombatFlag::IsEngaged(member))
                 return true;
@@ -270,7 +284,7 @@ namespace
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
+            if (!DcPartyState::SameInstance(member, bot))
                 continue;
             if (member->isDead())
                 return true;
@@ -328,6 +342,7 @@ namespace
             {
                 run.noRezzerSinceMs = 0;
                 run.noRezzerQuietSinceMs = 0;
+                run.rezOwnerDownSinceMs = 0;
                 if (run.rezEpisodeOpen)
                 {
                     run.rezEpisodeOpen = false;
@@ -378,6 +393,8 @@ namespace
             }
             if (deadNow > run.rezLastDeadCount)
                 run.rezEpisodeDeaths += deadNow - run.rezLastDeadCount;
+            if (DcRezDecision::RestartsClock(run.rezLastDeadCount, deadNow, bot->GetMap() && bot->GetMap()->IsRaid()))
+                run.rezPendingSinceMs = 0;  // stamped again below
             run.rezLastDeadCount = deadNow;
         }
         if (run.rezEpisodeDeaths > members.size() + DC_REZ_LOOP_EXTRA_DEATHS)
@@ -454,6 +471,9 @@ namespace
         bool const partyEngaged = AnyMemberEngaged(players);
         if (mutate)
         {
+            run.rezOwnerDownSinceMs =
+                DcRezDecision::OwnerDownSince(run.rezOwnerDownSinceMs, now, rezBlocked && owner->isDead(),
+                                              DcRezDecision::RaidFightsOn(members, partyEngaged));
             if (partyEngaged || rezBlocked || allCorpsesUnsafe || DcKarazhan::ChessIsOn(bot))
                 run.rezPendingSinceMs = 0;
             else if (run.rezPendingSinceMs == 0)
@@ -486,6 +506,7 @@ namespace
             in.wipeFractionPct = DcSettings::GetUInt(bot, "RaidWipeFractionPct");
             in.regroupOnWipe = true;
             in.ownerBlockedRegroupMs = DC_REZ_RAID_OWNER_BLOCKED_MAX_MS;
+            in.ownerDownSinceMs = run.rezOwnerDownSinceMs;
         }
         // Five-man maps that regroup on a FULL wipe like a raid does. The Oculus: an
         // Eregos wipe is the most likely failure in the dungeon, it happens in the
@@ -511,10 +532,14 @@ namespace
         }
         in.partyEngaged = partyEngaged;
         in.anySurvivorCombatFlagged = anySurvivorCombatFlagged;
+        if (mutate)
+            run.noRezzerSinceMs = DcRezDecision::HoldSince(run.noRezzerSinceMs, now ? now : 1, bot->isDead(),
+                                                           partyEngaged);
         in.noRezzerSinceMs = run.noRezzerSinceMs;
         in.noRezzerQuietSinceMs = run.noRezzerQuietSinceMs;
         in.noRezzerQuietGraceMs = DC_NO_REZZER_QUIET_GRACE_MS;
-        in.noRezzerHoldMaxMs = DC_NO_REZZER_HOLD_MAX_MS;
+        in.noRezzerHoldMaxMs = Returner(bot, members, players, run, now) >= 0 ? DC_REZZER_RETURN_HOLD_MAX_MS
+                                                                              : DC_NO_REZZER_HOLD_MAX_MS;
         in.rezBlocked = rezBlocked;
         in.blockedSinceMs = run.rezBlockedSinceMs;
         in.blockedHoldMaxMs = DC_REZ_BLOCKED_HOLD_MAX_MS;
@@ -647,6 +672,27 @@ namespace
 
         return plan;
     }
+
+    // The catalogue row whose drop point is the entrance of the run: the wing's own on a split map.
+    DcTestDungeonRegistry::Row const* EntranceRow(Player* owner, uint32 mapId)
+    {
+        std::string const wingToken = DcRunWing::ActiveWingToken(owner);
+        DcTestDungeonRegistry::Row const* row = nullptr;
+        for (DcTestDungeonRegistry::Row const& r : DcTestDungeonRegistry::All())
+        {
+            // A scenario's drop point is mid-instance, never the entrance.
+            if (r.mapId != mapId || DcTestDungeonRegistry::IsScenario(r))
+                continue;
+            if (!wingToken.empty() && wingToken == r.token)
+            {
+                row = &r;
+                break;
+            }
+            if (!row)
+                row = &r;
+        }
+        return row;
+    }
 }
 
 namespace DcRezRecovery
@@ -728,6 +774,16 @@ namespace DcRezRecovery
         return EvaluateImpl(bot, /*mutate*/ true);
     }
 
+    bool LeftWithoutRezzer(Player* bot)
+    {
+        if (!bot || !bot->GetGroup())
+            return false;
+        std::vector<Member> members;
+        std::vector<Player*> players;
+        BuildSnapshot(bot, ResolveRunOwner(bot), members, players);
+        return DcRezDecision::LeftWithoutRezzer(members);
+    }
+
     bool IsPending(Player* leaderTank)
     {
         if (!leaderTank || !Enabled(leaderTank))
@@ -768,7 +824,7 @@ namespace DcRezRecovery
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != leaderTank->GetMapId())
+            if (!DcPartyState::SameInstance(member, leaderTank))
                 continue;
             if (member->isDead() && !CorpseAmongIdleHostiles(member))
                 return true;
@@ -792,7 +848,7 @@ namespace DcRezRecovery
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member->GetMapId() != bot->GetMapId())
+            if (!DcPartyState::SameInstance(member, bot))
                 continue;
             if (member->IsAlive() && IsRezClass(member))
                 return true;
@@ -880,7 +936,9 @@ namespace DcRezRecovery
             return false;
         Player* owner = ResolveRunOwner(bot);
         PlayerbotAI* ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
-        if (!ownerAI)
+        // A player's own character leads: it is not raised for them, and the run
+        // cannot go on from the entrance without it.
+        if (!ownerAI || DcPlayerbotCompat::IsSelfBot(owner))
             return false;
         Map* map = owner->FindMap();
         if (!map)
@@ -895,21 +953,7 @@ namespace DcRezRecovery
         // Library party at the Library's — not at whichever wing's row happens to
         // come first in the table. Any other map (or no wing resolved) takes the
         // first non-scenario row for the map, as before.
-        std::string const wingToken = DcRunWing::ActiveWingToken(owner);
-        DcTestDungeonRegistry::Row const* row = nullptr;
-        for (DcTestDungeonRegistry::Row const& r : DcTestDungeonRegistry::All())
-        {
-            // A scenario's drop point is mid-instance, never the entrance.
-            if (r.mapId != map->GetId() || DcTestDungeonRegistry::IsScenario(r))
-                continue;
-            if (!wingToken.empty() && wingToken == r.token)
-            {
-                row = &r;
-                break;
-            }
-            if (!row)
-                row = &r;
-        }
+        DcTestDungeonRegistry::Row const* const row = EntranceRow(owner, map->GetId());
         if (!row)
             return false;
 
@@ -933,11 +977,12 @@ namespace DcRezRecovery
         Group* group = owner->GetGroup();
         auto const regroupMember = [&](Player* member)
         {
-            if (!member || !member->IsInWorld() || member->GetMapId() != map->GetId())
+            if (!member || !member->IsInWorld() || member->FindMap() != map)
                 return;
             PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
-            if (!memberAI)
-                return;  // never revive/relocate a human — they release normally
+            // Never a player's own character, self-bot included: they release normally.
+            if (!memberAI || DcPlayerbotCompat::IsSelfBot(member))
+                return;
 
             // End the lost fight from both sides before moving anyone: threat
             // and combat refs first, then the TARGET — CombatStop leaves
@@ -992,8 +1037,56 @@ namespace DcRezRecovery
 
         if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
             DcStatusPublisher::SendAddonMessage(
-                botAI, "CHAT	The raid wiped â regrouping at the entrance "
+                botAI, "CHAT	The raid wiped — regrouping at the entrance "
                        "and continuing.");
+        return true;
+    }
+
+    bool ReturnLoneRezzer(Player* bot)
+    {
+        if (!bot)
+            return false;
+        Map* const map = bot->FindMap();
+        Player* const owner = ResolveRunOwner(bot);
+        PlayerbotAI* const ownerAI = owner ? GET_PLAYERBOT_AI(owner) : nullptr;
+        if (!ownerAI || !map)
+            return false;
+
+        std::vector<Member> members;
+        std::vector<Player*> players;
+        BuildSnapshot(bot, owner, members, players);
+        DcRunState& run = DcRun::Of(ownerAI);
+        // Never in a fight, the one that outlasted the hold included.
+        for (Player* member : players)
+            if (member && member->IsAlive() && member->IsInCombat())
+                return false;
+        uint32 const now = getMSTime();
+        int const chosen = Returner(bot, members, players, run, now);
+        DcTestDungeonRegistry::Row const* const row = EntranceRow(owner, map->GetId());
+        if (chosen < 0 || !row)
+            return false;
+
+        Player* const rezzer = players[chosen];
+        rezzer->CombatStop(true);
+        rezzer->SetTarget();
+        GET_PLAYERBOT_AI(rezzer)->GetAiObjectContext()->GetValue<Unit*>(DcKey::Stock::CurrentTarget)->Set(nullptr);
+        // What a release and the run back give a player: half health, no sickness inside a dungeon.
+        rezzer->RemoveAurasDueToSpell(27827);
+        rezzer->ResurrectPlayer(0.5f, /*applySickness*/ false);
+        rezzer->SpawnCorpseBones();
+        rezzer->TeleportTo(row->mapId, row->x, row->y, row->z, row->o);
+
+        run.rezzerReturnMs = now ? now : 1;
+        run.rezPendingSinceMs = 0;  // a new recovery: its time starts now
+        run.rezAnnounceMs = 0;
+        run.noRezzerSinceMs = 0;
+        run.noRezzerQuietSinceMs = 0;
+        run.progress.stampMs = 0;
+        LOG_INFO("playerbots.dungeonclear", "[DC:{}] rezzer return: nobody alive can resurrect -> {} comes back at the "
+                 "{} entrance", owner->GetName(), rezzer->GetName(), row->name);
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+            DcStatusPublisher::SendAddonMessage(botAI, "CHAT\tNobody left can resurrect \xe2\x80\x94 " +
+                                                           rezzer->GetName() + " comes back from the entrance.");
         return true;
     }
 

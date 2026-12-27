@@ -16,6 +16,7 @@
 
 #include "GameTime.h"
 #include "Group.h"
+#include "GroupMgr.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "LFGMgr.h"
@@ -23,6 +24,7 @@
 #include "ObjectAccessor.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "Util/DcPlayerGuilds.h"
 #include "Util/DcPlayerbotsConfig.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -40,9 +42,15 @@
 
 #include "DcStrategyGate.h"
 
+#include "Ai/Dungeon/DungeonClear/Action/DcActionShared.h"
 #include "Ai/Dungeon/DungeonClear/Data/DungeonWingRegistry.h"
 #include "Ai/Dungeon/DungeonClear/Settings/DcSettings.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcPartyState.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcRunTravelGuard.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRunWing.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcStatusPublisher.h"
+#include "BgQueueFill/DcBgQueueFillManager.h"
 #include "DungeonQueueFill/DcDungeonQueueFillManager.h"
 #include "DungeonQueueFill/DcWorldBotApi.h"
 #include "DungeonQueueFill/DcWorldBotPicker.h"
@@ -141,6 +149,42 @@ Player* DcDungeonQueueFillJob::FindPlayer() const
     return ObjectAccessor::FindConnectedPlayer(_playerGuid);
 }
 
+bool DcDungeonQueueFillJob::PlayerInFormedGroup() const
+{
+    Group const* const grp =
+        _formedGroupGuid ? sGroupMgr->GetGroupByGUID(_formedGroupGuid.GetCounter()) : nullptr;
+    return grp && grp->IsMember(_playerGuid);
+}
+
+PlayerbotAI* DcDungeonQueueFillJob::RunOwner() const
+{
+    for (Slot const& slot : _slots)
+    {
+        Player* const bot = ObjectAccessor::FindPlayer(slot.guid);
+        PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (botAI && DcRun::Of(botAI).enabled)
+            return botAI;
+    }
+    return nullptr;
+}
+
+void DcDungeonQueueFillJob::HoldRunWhileAway()
+{
+    PlayerbotAI* const owner = RunOwner();
+    if (!owner)
+        return;
+    bool const anyPlayerOnline = !owner->GetRealPlayersInGroup().empty();
+    if (DcDungeonQueueFillPlanner::HoldsTheRun(anyPlayerOnline, _runHeld))
+        DcActionShared::PauseOffline(owner);
+    _runHeld = !anyPlayerOnline;
+}
+
+void DcDungeonQueueFillJob::OnPlayerLogout()
+{
+    if (_stage != Stage::Formed)
+        Release("player logged out");
+}
+
 void DcDungeonQueueFillJob::EnterStage(Stage s)
 {
     _stage = s;
@@ -167,11 +211,34 @@ void DcDungeonQueueFillJob::Tick(std::uint32_t diff)
     _totalMs += diff;
 
     // The player is the whole point of the fill: without them there is no
-    // party to complete and no proposal our bots could legally be in.
+    // party to complete and no proposal our bots could legally be in. Once the
+    // group is formed, a lost connection gets time to come back.
     if (_stage != Stage::Releasing && !FindPlayer())
     {
-        Release("player logged out");
+        if (!DcDungeonQueueFillPlanner::WaitsForPlayer(_stage == Stage::Formed, PlayerInFormedGroup(), _playerAwayMs))
+        {
+            Release("player logged out");
+            return;
+        }
+        if (!_playerAwayMs)
+            LOG_INFO("playerbots.dungeonclear.queuefill",
+                     "QUEUEFILL {} {} went offline, the bots wait up to {}s", _id, _playerName,
+                     DcDungeonQueueFillPlanner::PLAYER_AWAY_MS / 1000);
+        _playerAwayMs += std::max<std::uint32_t>(diff, 1);
+        HoldRunWhileAway();
         return;
+    }
+    if (_stage != Stage::Releasing && _playerAwayMs)
+    {
+        LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} {} is back after {}s", _id, _playerName,
+                 _playerAwayMs / 1000);
+        _playerAwayMs = 0;
+        _runHeld = false;
+        if (PlayerbotAI* const owner = RunOwner(); owner && DcActionShared::PausedOffline(owner))
+            ChatHandler(FindPlayer()->GetSession())
+                .SendSysMessage(DcStatusPublisher::ForPlayer(
+                    FindPlayer(),
+                    "Dungeon clear was paused while you were offline. Press Resume, or say 'dc pause off', to go on."));
     }
 
     // Setup can take a few seconds, and the player is free to change their
@@ -190,6 +257,14 @@ void DcDungeonQueueFillJob::Tick(std::uint32_t diff)
         if (sLFGMgr->GetState(_lfgGuid) == lfg::LFG_STATE_NONE)
         {
             Release("player left the queue");
+            return;
+        }
+        _setupMs += diff;
+        if (DcDungeonQueueFillPlanner::SetupTookTooLong(_setupMs, SetupTimeoutMs()))
+        {
+            Release("setting up the bots took too long, redraws included", /*notifyPlayer*/ true,
+                    _queueRefused ? "setting up the bots took too long, and one was locked out of these dungeons"
+                                  : "setting up the bots took too long");
             return;
         }
     }
@@ -484,23 +559,68 @@ std::vector<ObjectGuid> DcDungeonQueueFillJob::BotGuids() const
 // The LFG queue is partitioned by TeamId (LFGMgr::GetQueue), so a Horde bot
 // could never match an Alliance player's proposal however well provisioned: the
 // faction is not a nicety here, it is the whole reason the fill works.
-ObjectGuid DcDungeonQueueFillJob::ClaimPoolCharacter(std::uint8_t classId)
+ObjectGuid DcDungeonQueueFillJob::ClaimPoolCharacter(std::uint8_t classId, std::uint32_t reach)
 {
-    return DcPoolBots::ClaimPoolCharacter(_isAlliance, classId, _drawState, _avoidGuids,
-                                          [this](ObjectGuid guid) { return HoldsBot(guid) || !ReserveFits(guid); });
+    return DcPoolBots::ClaimPoolCharacter(
+        _isAlliance, classId, _drawState, _avoidGuids,
+        [this, reach](ObjectGuid guid) { return HoldsBot(guid) || !ReserveFits(guid, reach); });
+}
+
+int DcDungeonQueueFillJob::ClaimAnyOf(std::vector<DcTestComp::Slot> const& specs, ObjectGuid& guid)
+{
+    std::vector<std::uint8_t> classes;
+    for (DcTestComp::Slot const& spec : specs)
+        classes.push_back(spec.classId);
+    return DcDungeonQueueFillPlanner::ClaimNearestClass(classes, _reserveKeepsLevel,
+        [&](std::uint8_t classId, std::uint32_t reach)
+        {
+            guid = ClaimPoolCharacter(classId, reach);
+            return !guid.IsEmpty();
+        });
 }
 
 bool DcDungeonQueueFillJob::ClaimCoaSlot(Slot& slot, std::set<std::uint8_t> const& used)
 {
     std::uint8_t classId = 0;
-    ObjectGuid const guid = DcPoolBots::ClaimCoaPoolCharacter(
-        _isAlliance, slot.plan.roleMask, used, _drawState, _avoidGuids,
-        [this](ObjectGuid g) { return HoldsBot(g) || !ReserveFits(g); }, classId);
+    ObjectGuid guid;
+    for (std::uint32_t const reach : DcDungeonQueueFillPlanner::RESERVE_REACH)
+    {
+        guid = DcPoolBots::ClaimCoaPoolCharacter(
+            _isAlliance, slot.plan.roleMask, used, _drawState, _avoidGuids,
+            [this, reach](ObjectGuid g) { return HoldsBot(g) || !ReserveFits(g, reach); }, classId);
+        if (guid || !_reserveKeepsLevel)
+            break;
+    }
     if (!guid)
         return false;
     slot.guid = guid;
     slot.plan.classId = classId;
     return true;
+}
+
+// The planned class first, then any other of the role that nobody plays yet.
+bool DcDungeonQueueFillJob::ClaimFromReserve(Slot& slot, std::set<std::uint8_t> const& used)
+{
+    if (slot.plan.anyCoaClass)
+        return ClaimCoaSlot(slot, used);
+    slot.guid = ClaimPoolCharacter(slot.plan.classId, DcDungeonQueueFillPlanner::RESERVE_REACH[0]);
+    if (slot.guid)
+        return true;
+    DcTestComp::Slot planned{};
+    planned.classId = slot.plan.classId;
+    std::vector<DcTestComp::Slot> specs = {planned};
+    DcTestComp::Roster const roster = DcDungeonQueueFillPlanner::RosterFor(_level, _expansion);
+    for (DcTestComp::Slot const& alt : ShuffledRolePool(slot.plan.role, roster))
+        if (alt.classId != slot.plan.classId && !used.count(alt.classId))
+            specs.push_back(alt);
+    int const found = ClaimAnyOf(specs, slot.guid);
+    if (found > 0)
+    {
+        slot.plan.classId = specs[found].classId;
+        slot.plan.specName = specs[found].specName;
+        slot.plan.fallbackSpec = specs[found].fallbackSpec;
+    }
+    return found >= 0;
 }
 
 std::set<std::uint8_t> DcDungeonQueueFillJob::ClassesBesides(std::size_t i) const
@@ -530,7 +650,7 @@ std::vector<DcTestComp::Slot> DcDungeonQueueFillJob::ShuffledRolePool(
     return pool;
 }
 
-bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
+bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i, bool classRefused)
 {
     Slot& slot = _slots[i];
 
@@ -539,12 +659,20 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
     if (slot.world)
     {
         ReturnWorldBot(slot, ObjectAccessor::FindPlayer(slot.guid));
+        _refusedWorldBots.insert(slot.guid);
         Slot fresh;
         fresh.plan = slot.reservePlan;
+        fresh.lastResorts = slot.lastResorts;
+        fresh.reserveSpent = slot.reserveSpent;
         slot = fresh;
-        if (slot.plan.anyCoaClass ? !ClaimCoaSlot(slot, ClassesBesides(i))
-                                  : !(slot.guid = ClaimPoolCharacter(slot.plan.classId)))
-            return false;
+        if (slot.reserveSpent || !ClaimFromReserve(slot, ClassesBesides(i)))
+        {
+            if (!BorrowLastResort(slot))
+                return false;
+            _provisionIdx = std::min(_provisionIdx, i);
+            RememberRoster();
+            return true;
+        }
         LOG_INFO("playerbots.dungeonclear.queuefill",
                  "QUEUEFILL {} world bot refused by the queue: {} taken from the reserve instead", _id,
                  slot.plan.role);
@@ -555,13 +683,13 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
     }
 
     // A CoA slot: another character, of another class when the pool has one.
-    // A few tries rather than one: the claim cannot know a class's roles
-    // before its character is in the world, so a refused class is learned
-    // (MarkCoaClassUnable) and the next draw skips it.
+    // A few tries rather than one, and as many as there are classes to refuse:
+    // the claim cannot know a class's roles before its character is in the world,
+    // so a refused class is learned (MarkCoaClassUnable) and the next draw skips it.
     if (slot.plan.anyCoaClass)
     {
-        if (slot.coaRedraws >= kCoaRedrawsMax)
-            return false;
+        if (!DcDungeonQueueFillPlanner::TakeCoaRedraw(slot.coaRedraws, classRefused))
+            return ReplaceByLastResort(i);
         ObjectGuid const previous = slot.guid;
         std::uint8_t const previousClass = slot.plan.classId;
         std::set<std::uint8_t> used = ClassesBesides(i);
@@ -571,7 +699,7 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
         {
             slot.guid = previous;
             slot.plan.classId = previousClass;
-            return false;
+            return ReplaceByLastResort(i);
         }
         DcPoolBots::ReleaseBot(previous, ObjectAccessor::FindPlayer(previous), /*logout*/ true,
                                "QUEUEFILL", _id);
@@ -579,13 +707,13 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
         LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} re-drawing {} as {} instead of {}", _id,
                  slot.plan.role, DcBotProvisioning::ClassToken(slot.plan.classId),
                  DcBotProvisioning::ClassToken(previousClass));
-        ++slot.coaRedraws;
         slot.name.clear();
         slot.relocated = false;
         slot.provisioned = false;
         slot.sanitized = false;
         slot.queueSent = false;
         slot.queued = false;
+        slot.attuned = false;  // the new character has not the entry of these dungeons yet
         sRandomPlayerbotMgr.AddPlayerBot(slot.guid, 0);
         _provisionIdx = std::min(_provisionIdx, i);
         RememberRoster();
@@ -593,17 +721,17 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
     }
 
     if (slot.redrawn)
-        return false;
+        return ReplaceByLastResort(i);
 
     DcTestComp::Roster const roster = DcDungeonQueueFillPlanner::RosterFor(_level, _expansion);
+    std::vector<DcTestComp::Slot> others;
     for (DcTestComp::Slot const& alt : ShuffledRolePool(slot.plan.role, roster))
+        if (alt.classId != slot.plan.classId)
+            others.push_back(alt);
+    ObjectGuid guid;
+    if (int const found = ClaimAnyOf(others, guid); found >= 0)
     {
-        if (alt.classId == slot.plan.classId)
-            continue;
-        ObjectGuid const guid = ClaimPoolCharacter(alt.classId);
-        if (!guid)
-            continue;
-
+        DcTestComp::Slot const& alt = others[found];
         LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} re-drawing {} as {} instead of {}",
                  _id, slot.plan.role, DcBotProvisioning::ClassToken(alt.classId),
                  DcBotProvisioning::ClassToken(slot.plan.classId));
@@ -623,13 +751,14 @@ bool DcDungeonQueueFillJob::RedrawSlot(std::size_t i)
         slot.sanitized = false;
         slot.queueSent = false;
         slot.queued = false;
+        slot.attuned = false;  // the new character has not the entry of these dungeons yet
         slot.redrawn = true;
         sRandomPlayerbotMgr.AddPlayerBot(slot.guid, 0);
         _provisionIdx = std::min(_provisionIdx, i);
         RememberRoster();
         return true;
     }
-    return false;
+    return ReplaceByLastResort(i);
 }
 
 // Record what this fill is fielding as the player's last party, so their NEXT
@@ -663,17 +792,16 @@ namespace
     std::pair<std::uint32_t, std::uint32_t> WorldBotBand(std::vector<std::uint32_t> const& dungeons,
                                                          std::uint32_t playerLevel)
     {
-        std::uint32_t lo = 0;
-        std::uint32_t hi = 255;
+        // The highest level is the core's: it raises what the client's table says of the Classic dungeons. The lowest
+        // stays the table's, the core also lets in players some levels under it.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> levels;
         for (std::uint32_t const d : dungeons)
             if (LFGDungeonEntry const* const e = sLFGDungeonStore.LookupEntry(d & 0x00FFFFFF))
             {
-                lo = std::max<std::uint32_t>(lo, e->MinLevel);
-                hi = std::min<std::uint32_t>(hi, e->MaxLevel);
+                LFGDungeonData const* const data = sLFGMgr->GetLFGDungeon(e->ID);
+                levels.emplace_back(e->MinLevel, data ? data->maxlevel : e->MaxLevel);
             }
-        if (lo > hi)
-            return {playerLevel, playerLevel};
-        return {lo, hi};
+        return DcDungeonQueueFillPlanner::LevelBand(levels, playerLevel);
     }
 }
 
@@ -685,15 +813,44 @@ void DcDungeonQueueFillJob::ReleaseNoSelfFoundBot(Slot const& slot)
             /*notifyPlayer*/ true, DcDungeonQueueFillPlanner::NoSelfFoundBotInBand(_band.first, _band.second));
 }
 
-bool DcDungeonQueueFillJob::ReserveFits(ObjectGuid guid) const
+bool DcDungeonQueueFillJob::ReserveFits(ObjectGuid guid, std::uint32_t reach) const
 {
     if (!_reserveKeepsLevel)
         return true;
     CharacterCacheEntry const* const entry = sCharacterCache->GetCharacterCacheByGuid(guid);
-    return entry && DcDungeonQueueFillPlanner::ReserveLevelFits(true, entry->Level, _band.first, _band.second);
+    return entry && DcDungeonQueueFillPlanner::ReserveLevelFits(true, entry->Level, _band.first, _band.second) &&
+           DcDungeonQueueFillPlanner::WithinReach(entry->Level, _level, reach);
 }
 
-void DcDungeonQueueFillJob::ClaimWorldBots()
+bool DcDungeonQueueFillJob::BorrowLastResort(Slot& slot)
+{
+    if (slot.lastResorts >= kLastResortsMax)
+        return false;
+    ++slot.lastResorts;
+    ClaimWorldBots(&slot);
+    return slot.world;
+}
+
+bool DcDungeonQueueFillJob::ReplaceByLastResort(std::size_t i)
+{
+    Slot& slot = _slots[i];
+    ObjectGuid const previous = slot.guid;
+    if (!BorrowLastResort(slot))
+        return false;
+    DcPoolBots::ReleaseBot(previous, ObjectAccessor::FindPlayer(previous), /*logout*/ true, "QUEUEFILL", _id);
+    slot.sanitized = false;
+    slot.queueSent = false;
+    slot.queued = false;
+    slot.attuned = false;
+    slot.requeues = 0;
+    slot.reserveSpent = true;
+    _provisionIdx = std::min(_provisionIdx, i);
+    RememberRoster();
+    return true;
+}
+
+// Every place a world bot can take, or the one of `lastResort` alone.
+void DcDungeonQueueFillJob::ClaimWorldBots(Slot const* lastResort)
 {
     using namespace DcWorldBotPicker;
 
@@ -715,6 +872,7 @@ void DcDungeonQueueFillJob::ClaimWorldBots()
     std::vector<std::uint32_t> const dungeons(_dungeons.begin(), _dungeons.end());
     std::tie(want.minLevel, want.maxLevel) = WorldBotBand(dungeons, _level);
     want.playerLevel = _level;
+    want.lastResort = lastResort != nullptr;
 
     std::time_t const now = GameTime::GetGameTime().count();
     std::vector<Candidate> candidates;
@@ -746,21 +904,27 @@ void DcDungeonQueueFillJob::ClaimWorldBots()
         c.hasHumanMaster = botAI->GetMaster() != nullptr;
         auto const rest = gWorldBotRestUntil.find(bot->GetGUID().GetCounter());
         c.coolingDown = rest != gWorldBotRestUntil.end() && rest->second > now;
-        c.held = DcDungeonQueueFillManager::Instance().IsClaimed(bot->GetGUID());
+        c.held = _refusedWorldBots.count(bot->GetGUID()) ||
+                 DcDungeonQueueFillManager::Instance().IsClaimed(bot->GetGUID()) ||
+                 std::any_of(_slots.begin(), _slots.end(),
+                             [bot](Slot const& slot) { return slot.guid == bot->GetGUID(); });
 
         // The bot module's answer only for a bot the cheap checks keep: it
         // walks the module's own runs and holds.
         Reject const r = Check(c, want);
         if (r == Reject::None)
+        {
             c.busy = !WorldBotApi().IsWorldBotAvailable(bot, nullptr);
-        ++rejected[c.busy ? Reject::Busy : r];
+            c.keptForArena = !c.busy && WorldBotApi().IsKeptForArena(bot);
+        }
+        ++rejected[r == Reject::None ? Check(c, want) : r];
         candidates.push_back(c);
         bots.push_back(bot);
     }
 
     std::vector<std::uint8_t> roles;
     for (Slot const& slot : _slots)
-        roles.push_back(slot.plan.roleMask);
+        roles.push_back(!lastResort || &slot == lastResort ? slot.plan.roleMask : 0);
     std::vector<int> const picks = PickForSlots(roles, candidates, want, _seed);
 
     std::string taken;
@@ -799,7 +963,8 @@ void DcDungeonQueueFillJob::ClaimWorldBots()
         if (r != Reject::None)
             why += (why.empty() ? "" : ", ") + std::string(RejectName(r)) + " " + std::to_string(n);
     LOG_INFO("playerbots.dungeonclear.queuefill",
-             "QUEUEFILL {} world bots (mode {}, levels {}-{}): took {}; passed over: {}", _id,
+             "QUEUEFILL {} world bots{} (mode {}, levels {}-{}): took {}; passed over: {}", _id,
+             lastResort ? ", arena teams included" : "",
              static_cast<std::uint32_t>(mode), want.minLevel, want.maxLevel, taken.empty() ? "none" : taken,
              why.empty() ? "none" : why);
 }
@@ -808,6 +973,14 @@ void DcDungeonQueueFillJob::ReturnWorldBot(Slot const& slot, Player* bot)
 {
     if (bot)
     {
+        // A tank whose player is gone for good still has its run on: the way home is ours.
+        DcRunTravelGuard::AllowScope const allow;
+
+        // Ended while it still stands in the dungeon: out in the world nothing would end it.
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        if (botAI && DcRun::Of(botAI).enabled)
+            DcActionShared::DisableDungeonClear(botAI, "Dungeon clear disabled.");
+
         // Out of the queue and the group, never logged out.
         DcPoolBots::ReleaseBot(slot.guid, bot, /*logout*/ false, "QUEUEFILL", _id);
 
@@ -816,11 +989,14 @@ void DcDungeonQueueFillJob::ReturnWorldBot(Slot const& slot, Player* bot)
         // back exactly where the fill found it.
         if (bot->IsInWorld() && !bot->IsBeingTeleported() && bot->GetMap() && bot->GetMap()->Instanceable())
         {
-            bot->TeleportTo(slot.homeMap, slot.homeX, slot.homeY, slot.homeZ, slot.homeO);
-            LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} walked world bot {} back home (map {})",
-                     _id, bot->GetName(), slot.homeMap);
+            if (bot->TeleportTo(slot.homeMap, slot.homeX, slot.homeY, slot.homeZ, slot.homeO))
+                LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} walked world bot {} back home (map {})",
+                         _id, bot->GetName(), slot.homeMap);
+            else
+                LOG_WARN("playerbots.dungeonclear.queuefill", "QUEUEFILL {} could not send world bot {} home (map {})",
+                         _id, bot->GetName(), slot.homeMap);
         }
-        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        if (botAI)
             botAI->ResetStrategies();
     }
 
@@ -840,7 +1016,6 @@ void DcDungeonQueueFillJob::ReturnWorldBot(Slot const& slot, Player* bot)
 // answer is the same: seed the pool.
 void DcDungeonQueueFillJob::TickClaiming()
 {
-    DcTestComp::Roster const roster = DcDungeonQueueFillPlanner::RosterFor(_level, _expansion);
     // Self-found: the factory will not bring a reserve bot to the player's
     // level, so the claim takes only those already in the dungeon's band.
     _reserveKeepsLevel = PlayerbotFactory::SelfFoundAt(_level);
@@ -865,7 +1040,7 @@ void DcDungeonQueueFillJob::TickClaiming()
             continue;
         if (slot.plan.anyCoaClass)
         {
-            if (ClaimCoaSlot(slot, ClassesBesides(i)))
+            if (ClaimCoaSlot(slot, ClassesBesides(i)) || BorrowLastResort(slot))
                 continue;
             if (_reserveKeepsLevel)
             {
@@ -879,24 +1054,21 @@ void DcDungeonQueueFillJob::TickClaiming()
             return;
         }
 
-        slot.guid = ClaimPoolCharacter(slot.plan.classId);
-        if (slot.guid)
-            continue;
-
-        for (DcTestComp::Slot const& alt : ShuffledRolePool(slot.plan.role, roster))
+        std::uint8_t const planned = slot.plan.classId;
+        if (ClaimFromReserve(slot, used))
         {
-            if (alt.classId == slot.plan.classId || used.count(alt.classId))
-                continue;
-            ObjectGuid const guid = ClaimPoolCharacter(alt.classId);
-            if (!guid)
-                continue;
-            used.erase(slot.plan.classId);
-            used.insert(alt.classId);
-            slot.plan.classId = alt.classId;
-            slot.plan.specName = alt.specName;
-            slot.plan.fallbackSpec = alt.fallbackSpec;
-            slot.guid = guid;
-            break;
+            if (slot.plan.classId != planned)
+            {
+                used.erase(planned);
+                used.insert(slot.plan.classId);
+            }
+            continue;
+        }
+
+        if (!slot.guid && BorrowLastResort(slot))
+        {
+            used.insert(slot.plan.classId);
+            continue;
         }
 
         if (!slot.guid && _reserveKeepsLevel)
@@ -1057,25 +1229,50 @@ void DcDungeonQueueFillJob::TickProvisioning()
     if (!bot || !bot->IsInWorld() || !botAI)
         return;  // transient (mid world-add) — the stage timeout bounds the wait
 
+    // Without a guild when it was drawn, and put in one with a player in it at login.
+    if (DcPlayerGuilds::Keeps(bot))
+    {
+        LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} {} joined a guild with a player in it: left alone",
+                 _id, bot->GetName());
+        if (RedrawSlot(_provisionIdx))
+        {
+            EnterStage(Stage::LoggingIn);
+            return;
+        }
+        Release(std::string("the only character left for the ") + slot.plan.role +
+                    " is in a guild with a player in it",
+                /*notifyPlayer*/ true, DcDungeonQueueFillPlanner::NoBotForRole(slot.plan.role));
+        return;
+    }
+
     if (slot.plan.anyCoaClass)
     {
-        if (!DcProvisionBudget::Take())
+        // Asked before the roll: a class without the role costs no gear.
+        bool const classPlays = DcPoolBots::CoaClassPlays(bot, slot.plan.roleMask);
+        if (classPlays && !DcProvisionBudget::Take())
             return;
 
         // Rolled like any slot (level, gear under the fill's ceiling), with no
         // premade template: the CoA classes have none. The role comes after,
         // from the class's own specializations, because the roll picks a
         // specialization of its own.
-        DcBotProvisioning::Roll(bot, _level, _gearQuality, _gearScoreLimit, -1, &_id);
-        bool const switched = DcPoolBots::SwitchCoaRole(bot, slot.plan.roleMask);
-        LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} gear {} after role: {}", _id, bot->GetName(),
-                 DcBotProvisioning::GearTrace(bot));
+        bool switched = false;
+        if (classPlays)
+        {
+            DcBotProvisioning::Roll(bot, _level, _gearQuality, _gearScoreLimit, -1, &_id);
+            switched = DcPoolBots::SwitchCoaRole(bot, slot.plan.roleMask);
+            LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} gear {} after role: {}", _id,
+                     bot->GetName(), DcBotProvisioning::GearTrace(bot));
+        }
         if (!switched)
         {
-            DcPoolBots::MarkCoaClassUnable(slot.plan.classId, slot.plan.roleMask);
+            // This character alone may be refused (a switch the realm forbids it):
+            // its class stays open, and it counts as one of the tries.
+            if (!classPlays)
+                DcPoolBots::MarkCoaClassUnable(slot.plan.classId, slot.plan.roleMask);
             LOG_INFO("playerbots.dungeonclear.queuefill", "QUEUEFILL {} {} ({}) cannot play {}", _id,
                      bot->GetName(), DcBotProvisioning::ClassToken(slot.plan.classId), slot.plan.role);
-            if (RedrawSlot(_provisionIdx))
+            if (RedrawSlot(_provisionIdx, /*classRefused*/ !classPlays))
             {
                 EnterStage(Stage::LoggingIn);
                 return;
@@ -1289,6 +1486,7 @@ void DcDungeonQueueFillJob::TickQueueing()
         for (std::size_t i = 0; i < _slots.size(); ++i)
             if (!_slots[i].queued && RedrawSlot(i))
             {
+                _queueRefused = true;
                 EnterStage(Stage::LoggingIn);
                 return;
             }
@@ -1529,7 +1727,7 @@ void DcDungeonQueueFillJob::TickFormed()
             PlayerbotAI* const tankAI = tank ? GET_PLAYERBOT_AI(tank) : nullptr;
             if (!tankAI || !tank->GetMap() || !tank->GetMap()->IsDungeon())
                 break;
-            if (player->GetMapId() != tank->GetMapId())
+            if (!DcPartyState::SameInstance(player, tank))
                 break;
 
             DcStrategyGate::Reconcile(tank);
@@ -1589,6 +1787,10 @@ void DcDungeonQueueFillJob::TickReleasing()
 
         if (slot.world)
             ReturnWorldBot(slot, bot);
+        else if (logout && !ObjectAccessor::FindConnectedPlayer(slot.guid))
+            // Its login may still be on the way: the battleground fill's sweep, which
+            // runs whatever that fill's switch says, keeps it claimed and logs it out.
+            DcBgQueueFillManager::Instance().ReleaseBot(slot.guid, logout, /*force*/ false, _id);
         else
             DcPoolBots::ReleaseBot(slot.guid, bot, logout, "QUEUEFILL", _id);
     }
@@ -1599,7 +1801,7 @@ void DcDungeonQueueFillJob::TickReleasing()
     if (_notifyPlayer)
         if (Player* const player = FindPlayer())
             ChatHandler(player->GetSession())
-                .PSendSysMessage(DcDungeonQueueFillPlanner::FailureNotice(_playerReason));
+                .SendSysMessage(DcStatusPublisher::ForPlayer(player, DcDungeonQueueFillPlanner::FailureNotice(_playerReason)));
 
     // A release the player was told about is a failure they saw: WARN, so the
     // reason survives the default Logger.playerbots level.

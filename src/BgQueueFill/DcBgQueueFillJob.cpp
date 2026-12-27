@@ -22,6 +22,7 @@
 #include "ObjectAccessor.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "Util/DcPlayerGuilds.h"
 #include "Util/DcPlayerbotsConfig.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -76,10 +77,6 @@ namespace
     // Times a queued bot that falls out of the queue (an invite it missed, a
     // decline because it was in combat) is put back before it is dropped.
     constexpr std::uint8_t kMaxRequeues = 2;
-
-    // Draws a slot may spend on finding a Conquest of Azeroth character that
-    // can play its role, as the dungeon fill does.
-    constexpr std::uint8_t kCoaRedrawsMax = 4;
 
     std::string MakeFillId()
     {
@@ -911,21 +908,37 @@ bool DcBgQueueFillJob::TickSlotProvisioning(std::size_t i)
         return false;
     }
 
+    // Without a guild when it was drawn, and put in one with a player in it at login.
+    if (DcPlayerGuilds::Keeps(bot))
+    {
+        if (!RedrawSlot(i))
+            FailSlot(i, "joined a guild with a player in it at login");
+        return false;
+    }
+
     if (slot.plan.classId >= DcPoolBots::kFirstCoaClass)
     {
+        // Asked before the roll, as the dungeon fill does.
+        std::uint8_t const mask = DcDungeonQueueFillPlanner::MaskForRole(slot.plan.role);
+        bool const classPlays = DcPoolBots::CoaClassPlays(bot, mask);
+        if (!classPlays)
+        {
+            DcPoolBots::MarkCoaClassUnable(slot.plan.classId, mask);
+            if (std::string(slot.plan.role) == "heal" && RedrawSlot(i, /*classRefused*/ true))
+                return false;
+        }
+
         if (!DcProvisionBudget::Take())
             return true;
 
         // Rolled with no premade template: the Conquest of Azeroth classes have
         // none. The role comes after, from the class's own specializations.
         DcBotProvisioning::Roll(bot, slot.plan.level, _gearQuality, _gearScoreLimit, -1);
-        std::uint8_t const mask = DcDungeonQueueFillPlanner::MaskForRole(slot.plan.role);
         if (!DcPoolBots::SwitchCoaRole(bot, mask))
         {
-            DcPoolBots::MarkCoaClassUnable(slot.plan.classId, mask);
             if (std::string(slot.plan.role) == "heal")
             {
-                if (RedrawSlot(i))
+                if (classPlays && RedrawSlot(i))
                     return true;
                 slot.plan.role = "dps";
                 DcPoolBots::SwitchCoaRole(bot, DcDungeonQueueFillPlanner::kRoleDamage);
@@ -1225,13 +1238,20 @@ void DcBgQueueFillJob::FailSlot(std::size_t i, std::string const& reason)
     EnterSlotStage(slot, SlotStage::Dropped);
 }
 
-bool DcBgQueueFillJob::RedrawSlot(std::size_t i)
+bool DcBgQueueFillJob::RedrawSlot(std::size_t i, bool classRefused)
 {
     Slot& slot = _slots[i];
     ObjectGuid const old = slot.guid;
     std::uint8_t const oldClass = slot.plan.classId;
-    if (slot.redraws >= (oldClass >= DcPoolBots::kFirstCoaClass ? kCoaRedrawsMax : 1))
+    if (oldClass >= DcPoolBots::kFirstCoaClass)
+    {
+        if (!DcDungeonQueueFillPlanner::TakeCoaRedraw(slot.redraws, classRefused))
+            return false;
+    }
+    else if (slot.redraws)
         return false;
+    else
+        slot.redraws = 1;
 
     slot.guid = ObjectGuid::Empty;
     ObjectGuid const guid = ClaimFor(slot);
@@ -1259,7 +1279,6 @@ bool DcBgQueueFillJob::RedrawSlot(std::size_t i)
     slot.strategiesChecked = false;
     slot.invitedMs = 0;
     slot.portRetryMs = 0;
-    ++slot.redraws;
     sRandomPlayerbotMgr.AddPlayerBot(slot.guid, 0);
     EnterSlotStage(slot, SlotStage::LoggingIn);
     return true;

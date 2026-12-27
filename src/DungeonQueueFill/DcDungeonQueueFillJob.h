@@ -19,6 +19,7 @@
 
 class Group;
 class Player;
+class PlayerbotAI;
 
 // One RDF instant-fill attempt, as a timeout-bounded state machine.
 //
@@ -77,8 +78,10 @@ public:
         bool queueSent = false;
         bool queued = false;      // confirmed at LFG_STATE_QUEUED
         bool attuned = false;     // credited with `_accessTargets` (see TickSanitizing)
+        bool reserveSpent = false;  // its reserve bots were refused: not asked again
         bool redrawn = false;     // already swapped for another draw once
         std::uint8_t coaRedraws = 0;  // CoA slot: characters tried after the first
+        std::uint8_t lastResorts = 0;  // arena teams' bots tried
         std::uint8_t requeues = 0;  // times put back after the core ejected it
         // A bot borrowed from the world (DungeonQueueFill.WorldBots) instead of
         // claimed from the reserve: never relevelled, regeared nor moved to a
@@ -135,6 +138,9 @@ public:
     void Release(std::string const& reason, bool notifyPlayer = false,
                  std::string const& playerReason = {});
 
+    // The player went offline. A formed group is left to Tick, which waits for them.
+    void OnPlayerLogout();
+
     std::string StatusLine() const;
 
 private:
@@ -171,7 +177,7 @@ private:
     // The fill is then short a role for good, and nothing upstream notices:
     // the wait watches the PLAYER's LFG state and the player is still queued
     // perfectly happily, so the job sits there until MatchTimeoutSec runs out.
-    // Observed live — Benjy's tank answered DENY three seconds in and the fill
+    // Observed live — one bot tank answered DENY three seconds in and the fill
     // spent its whole 122s budget waiting for a proposal that could never be
     // built out of four remaining bots with no tank among them.
     //
@@ -192,15 +198,17 @@ private:
     // A DRAW, not a scan. Taking the first free character of a class would
     // hand the same named bot to every fill that ever rolls that class, which
     // is most of the way to "I keep getting the same party" on its own.
-    ObjectGuid ClaimPoolCharacter(std::uint8_t classId);
+    // `reach`: for a bot that keeps its own level, how far from the player's (RESERVE_REACH).
+    ObjectGuid ClaimPoolCharacter(std::uint8_t classId, std::uint32_t reach);
+    // A free character of one of `specs`: its index and `guid`, or -1. See ClaimNearestClass.
+    int ClaimAnyOf(std::vector<DcTestComp::Slot> const& specs, ObjectGuid& guid);
 
     // A CoA slot's claim: a free character of any CoA class able to play the
     // slot's role, preferring a class not in `used`. Sets slot.guid and
     // slot.plan.classId; false when the pool has nobody left for the role.
     bool ClaimCoaSlot(Slot& slot, std::set<std::uint8_t> const& used);
 
-    // How many other characters a CoA slot may try after its first.
-    static constexpr std::uint8_t kCoaRedrawsMax = 4;
+    static constexpr std::uint8_t kLastResortsMax = 2;  // arena teams' bots a slot may try
 
     // The classes the other slots field, for a CoA claim's variety.
     std::set<std::uint8_t> ClassesBesides(std::size_t i) const;
@@ -215,14 +223,20 @@ private:
     void RememberRoster();
     // Before the reserve: take online world bots for the slots they fit
     // (DcWorldBotPicker), lend them, and tell the player. Once per job.
-    void ClaimWorldBots();
+    void ClaimWorldBots(Slot const* lastResort = nullptr);
+    // The reserve has nobody for `slot`: a member of an active arena team.
+    bool BorrowLastResort(Slot& slot);
+    // The same for a slot whose reserve bot the queue refused, or could not play its role: that one is given back.
+    bool ReplaceByLastResort(std::size_t i);
     // On release: hand a world bot back where it was (the filet when the LFG
     // teleport out did not bring it home), and end the loan.
     void ReturnWorldBot(Slot const& slot, Player* bot);
 
+    bool ClaimFromReserve(Slot& slot, std::set<std::uint8_t> const& used);
     // Re-draw slot `i` on a different class of the same role. False when
     // nothing is left to try (or the slot has already been swapped once).
-    bool RedrawSlot(std::size_t i);
+    // `classRefused`: the class cannot play the role, and is already marked so.
+    bool RedrawSlot(std::size_t i, bool classRefused = false);
 
     // Resolved gear ceiling for the fill, read from the conf once at Planning.
     std::uint32_t _gearQuality = 0;
@@ -230,6 +244,12 @@ private:
     std::uint32_t _gearIlvl = 0;
 
     Player* FindPlayer() const;
+    // Are they still a member of the group this fill formed? Asked of the group, as they may be offline.
+    bool PlayerInFormedGroup() const;
+    // The bot of ours that owns a dungeon clear run, or nullptr.
+    PlayerbotAI* RunOwner() const;
+    // The player is offline and the bots wait: hold the run when nobody else is online.
+    void HoldRunWhileAway();
 
     // Every member of the queuing side, with the role mask LFGMgr recorded for
     // them. One entry (the player) for a solo queue.
@@ -303,11 +323,14 @@ private:
     bool _handedOff = false;
     bool _autoClearIssued = false;
     bool _worldBotsTried = false;
+    // World bots the queue refused: not taken again by this fill.
+    std::set<ObjectGuid> _refusedWorldBots;
     // The bot factory keeps a reserve bot's own level at the player's level
     // (self-found): only reserve bots already in _band may be claimed.
     bool _reserveKeepsLevel = false;
     std::pair<std::uint32_t, std::uint32_t> _band{0, 255};
-    bool ReserveFits(ObjectGuid guid) const;
+    // `reach`: how many levels from the player's it may be (RESERVE_REACH).
+    bool ReserveFits(ObjectGuid guid, std::uint32_t reach) const;
     void ReleaseNoSelfFoundBot(Slot const& slot);
     // A proposal that fails re-queues the survivors; the core will try again.
     // Sit through exactly one of those before giving up.
@@ -317,6 +340,10 @@ private:
     Stage _stage = Stage::Observed;
     std::uint32_t _stageMs = 0;
     std::uint32_t _totalMs = 0;
+    std::uint32_t _playerAwayMs = 0;  // how long the player has been offline, 0 while online
+    bool _runHeld = false;            // the run was held for that absence
+    std::uint32_t _setupMs = 0;  // spent setting the bots up, every redraw included
+    bool _queueRefused = false;  // a bot was swapped because the queue would not have it
     std::string _releaseReason;
     bool _notifyPlayer = false;
     std::string _playerReason;

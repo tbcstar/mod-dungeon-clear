@@ -19,6 +19,12 @@
 #else
 #define DC_HAS_COA_BOT_LOAN 0
 #endif
+#if __has_include("CoaWorldBots.h")
+#include "CoaWorldBots.h"
+#define DC_HAS_COA_WORLD_BOTS 1
+#else
+#define DC_HAS_COA_WORLD_BOTS 0
+#endif
 
 #include "TestRun/DcTestRunManager.h"
 #include "Util/DcPlayerbotsConfig.h"
@@ -48,6 +54,11 @@ namespace
             return reason == nullptr;
         }
 
+        bool IsKeptForArena(Player* /*bot*/) override
+        {
+            return false;
+        }
+
         bool LendWorldBot(ObjectGuid guid, std::string const& /*owner*/, std::uint32_t /*maxSeconds*/) override
         {
             RandomBotLevelMgr::SetHeld(guid, true);
@@ -74,6 +85,18 @@ namespace
         bool IsWorldBotAvailable(Player* bot, std::string* why) override
         {
             return CoaBotLoan::IsWorldBotAvailable(bot, why);
+        }
+
+#if DC_HAS_COA_WORLD_BOTS
+        bool IsTakenByWorld(ObjectGuid guid) override
+        {
+            return CoaWorld::IsBorrowedBot(guid) || CoaWorld::IsHeld(guid.GetCounter());
+        }
+#endif
+
+        bool IsKeptForArena(Player* bot) override
+        {
+            return CoaBotLoan::IsKeptForArena(bot);
         }
 
         bool LendWorldBot(ObjectGuid guid, std::string const& owner, std::uint32_t maxSeconds) override

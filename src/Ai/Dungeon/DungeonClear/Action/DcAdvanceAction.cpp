@@ -4,6 +4,7 @@
  */
 
 #include "DungeonClearActions.h"
+#include "Ai/Dungeon/DungeonClear/Util/DcHandsOn.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcRun.h"
 #include "Ai/Dungeon/DungeonClear/Util/DcStatueBreath.h"
 
@@ -623,7 +624,8 @@ namespace
             swim.Reset();
             DcMovement::ResolveEscortConflict(bot);
             StallDungeonClear(botAI,
-                "Tried to swim across but got stuck underwater. Use 'dc skip' to move on.");
+                "Tried to swim across but got stuck underwater. Use 'dc skip' to move on.",
+                StallExit::NextBoss);
             return true;
         }
 
@@ -681,6 +683,22 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::TryEngageHold(Advance
     // release the hold is gated off for non-Boss anchors).
     if (next->kind != DungeonAnchorKind::Boss)
         return Step::Continue;
+
+    DcApproachState& appr = *st.appr;
+    uint32 const nowMs = getMSTime();
+    if (atBoss && liveBoss && appr.bossWalkRefusedTarget == liveBoss->GetGUID() &&
+        !bot->IsWithinLOSInMap(liveBoss) &&
+        appr.bossRoute.Take(DungeonClearMath::ShouldLeaveBossHold(true, false, appr.bossWalkRefusedMs,
+                                                                  appr.bossWalkRefusedLastMs, nowMs,
+                                                                  DC_BOSS_STANDOFF_TAG_GRACE_MS),
+                            nowMs))
+    {
+        if (!DcRun::Of(context).Throttled(DcThrottle::BossHoldLeft, 10000))
+            LOG_INFO("playerbots.dungeonclear",
+                     "[DC:{}] walk to {} refused for {} ms, out of sight at {:.0f}yd -> back on the route",
+                     bot->GetName(), next->name, getMSTimeDiff(appr.bossWalkRefusedMs, nowMs), engageDist);
+        return Step::Continue;
+    }
 
     if (atBoss)
     {
@@ -1006,12 +1024,13 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::TryBossNotPresentStal
         float const distToBoss = bot->GetDistance(next->x, next->y, next->z);
         if (distToBoss <= DC_BOSS_GRID_LOADED_RANGE)
         {
-            LOG_INFO("playerbots.dungeonclear",
+            LOG_DEBUG("playerbots.dungeonclear",
                      "[DC:{}] {} not in creature store at {:.0f}yd (<={:.0f}, grid "
                      "loaded) -> stalling: genuinely not spawned",
                      bot->GetName(), next->name, distToBoss, DC_BOSS_GRID_LOADED_RANGE);
             StallDungeonClear(botAI,
-                "Can't reach " + next->name + ": not spawned on this map. Use 'dc skip' to move to the next boss.");
+                "Can't reach " + next->name + ": not spawned on this map. Use 'dc skip' to move to the next boss.",
+                StallExit::NextBoss);
             return Step::ReturnFalse;
         }
         LOG_DEBUG("playerbots.dungeonclear",
@@ -1194,7 +1213,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoStuckRecover(Advanc
         // Atal'Hakkar heroic (tr-20261026-120833-39) sat 19yd from the Central
         // Circle for ten minutes, the ladder running out sixteen times. Out of
         // combat, put it on the first route point ahead on its own level.
-        if (DC_ALLOW_RECOVERY_MOVES && !bot->IsInCombat() && !bot->GetVehicle() &&
+        if (DC_ALLOW_RECOVERY_MOVES && !bot->IsInCombat() && !bot->GetVehicle() && !DcHandsOn::Drives(bot) &&
             appr.ladderHops < DC_LADDER_HOP_LIMIT)
         {
             ChunkedPathfinder::Result const& path =
@@ -1235,7 +1254,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoStuckRecover(Advanc
         appr.nudgeAttempts = 0;
         StallDungeonClear(botAI,
             "Stuck near " + next->name + " — not making forward progress. "
-            "I'll try to clear nearby mobs; use 'dc skip' if it persists.");
+            "I'll try to clear nearby mobs; use 'dc skip' if it persists.",
+            StallExit::NextBoss);
         return Step::ReturnFalse;
     }
     return Step::ReturnFalse;
@@ -1408,7 +1428,7 @@ void DungeonClearAdvanceAction::FillPathObs(AdvanceState& st, DungeonClearApproa
                                                     follower.pointIdx, walked,
                                                     DC_WALK_RESNAP_GAIN, DC_WALK_RESNAP_STALL_LIMIT) &&
                 DC_ALLOW_RECOVERY_MOVES && onto.has_value() && walked <= DC_WALK_RESNAP_STEP_MAX &&
-                !bot->IsInCombat() && !bot->GetVehicle())
+                !bot->IsInCombat() && !bot->GetVehicle() && !DcHandsOn::Drives(bot))
             {
                 LOG_INFO("playerbots.dungeonclear",
                          "[DC:{}] walk resnap: seg {} pt {} re-picked {} times, walk never under "
@@ -1438,7 +1458,7 @@ bool DungeonClearAdvanceAction::TryRoutableReturn(AdvanceState& st, char const* 
     DungeonBossInfo const* next = st.next;
     DcApproachState& appr = *st.appr;
     Position const dest = to ? *to : appr.lastRoutableFrom;
-    if (!DC_ALLOW_RECOVERY_MOVES || bot->GetVehicle() ||
+    if (!DC_ALLOW_RECOVERY_MOVES || bot->GetVehicle() || DcHandsOn::Drives(bot) ||
         !DungeonClearMath::ShouldReturnToRoutableGround(
             appr.hasRoutableFrom, appr.lastRoutableMap == bot->GetMapId(), bot->IsInCombat(),
             bot->GetExactDist(&dest), DC_ROUTABLE_RETURN_MIN,
@@ -1497,7 +1517,7 @@ bool DungeonClearAdvanceAction::TryCutMeshReturn(AdvanceState& st)
     if (Group* const group = bot->GetGroup())
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             if (Player* const member = ref->GetSource();
-                member && member->GetMapId() == bot->GetMapId() && member->IsAlive() && member->IsInCombat())
+                member && member->FindMap() == bot->FindMap() && member->IsAlive() && member->IsInCombat())
                 return false;
 
     if (bot->IsInCombat() || bot->IsFalling() ||
@@ -1608,10 +1628,12 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoLongPathUnreachable
     // (NOPATH, FARFROMPOLY_START, etc.). The stalled-fallback action
     // takes over from here, picking off whatever reachable hostiles
     // remain to potentially unblock the route.
+    // The builder's own words are for the log.
+    LOG_DEBUG("playerbots.dungeonclear", "[DC:{}] can't path to {}: {}", bot->GetName(), next->name,
+              path.failureReason);
     StallDungeonClear(botAI,
-        "Can't path to " + next->name + ": " +
-        (path.failureReason.empty() ? "no navigable route" : path.failureReason) +
-        ". I'll try to clear intervening mobs; if that doesn't help, 'dc skip' to move on.");
+        "Can't path to " + next->name + ": no navigable route. I'll try to clear intervening mobs; if that doesn't help, 'dc skip' to move on.",
+        StallExit::NextBoss);
     return Step::ReturnFalse;
 }
 
@@ -2014,9 +2036,10 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoHopDoneEscalation(
     {
         // Already within engage range — a benign "anchored hops were still
         // pending at the top" case; rebuild and let the engage hold take over.
-        LOG_INFO("playerbots.dungeonclear",
-                 "[DC:{}] reached end of path polyline (seg {}) -> forcing rebuild next tick",
-                 bot->GetName(), follower.segmentIdx);
+        if (!DcRun::Of(context).Throttled(DcThrottle::RouteEndLog, 10000))
+            LOG_INFO("playerbots.dungeonclear",
+                     "[DC:{}] reached end of path polyline (seg {}) -> forcing rebuild next tick",
+                     bot->GetName(), follower.segmentIdx);
         appr.longPathExpiresMs = 0;
         return Step::ReturnFalse;
     }
@@ -2066,7 +2089,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoHopDoneEscalation(
     StallDungeonClear(botAI,
         "Can't reach " + next->name + ": the route dead-ends short of it "
         "(likely on a ledge or across a gap the navmesh doesn't span). "
-        "Use 'dc skip' to move to the next boss.");
+        "Use 'dc skip' to move to the next boss.",
+        StallExit::NextBoss);
     return Step::ReturnFalse;
 }
 
@@ -2138,8 +2162,11 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     // the tank on the upper tier with no way down to the Disciple, the party was
     // then rescued up to it, and the escort never started (tr-20261107-120812-102;
     // WC's no_progress at the escort since 28/10).
-    if (DungeonPathFollower::FellThroughFloor(bot->GetPositionZ(), hop.point.z) &&
-        !bot->GetVehicle() && DC_ALLOW_RECOVERY_MOVES && RouteIsForCurrentTarget(st.appr, st.next))
+    if (DungeonPathFollower::FellThroughFloorNear(bot->GetPositionX(), bot->GetPositionY(),
+                                                  bot->GetPositionZ(), hop.point.x,
+                                                  hop.point.y, hop.point.z) &&
+        !bot->GetVehicle() && DC_ALLOW_RECOVERY_MOVES && !DcHandsOn::Drives(bot) &&
+        RouteIsForCurrentTarget(st.appr, st.next))
     {
         LOG_WARN("playerbots.dungeonclear",
                  "[DC:{}] fell through the floor: {:.1f}yd under route point "
@@ -2279,7 +2306,7 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     if (DungeonClearMath::ShouldHopOntoRoute(hopDist, dz, DC_REJOIN_HOP_MAX,
                                              DC_Z_LEVEL_TOLERANCE, appr.stuckCount,
                                              DC_REJOIN_HOP_MIN_STRIKES, appr.offLineHopSpent) &&
-        !bot->GetVehicle() && !bot->IsInCombat())
+        !bot->GetVehicle() && !bot->IsInCombat() && !DcHandsOn::Drives(bot))
     {
         LOG_INFO("playerbots.dungeonclear",
                  "[DC:{}] off-line rejoin: wedged {:.1f}yd off the route to {} (dz {:.1f}) at "
@@ -2331,7 +2358,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoOffLineRejoin(Advan
     follower = DungeonFollowerState{};
     StallDungeonClear(botAI,
         "Stuck off the route to " + next->name + " — I can't path back to it from here. "
-        "I'll try to clear nearby mobs; use 'dc skip' if it persists.");
+        "I'll try to clear nearby mobs; use 'dc skip' if it persists.",
+        StallExit::NextBoss);
     return Step::ReturnFalse;
 }
 
@@ -2492,7 +2520,8 @@ DungeonClearAdvanceAction::Step DungeonClearAdvanceAction::DoMoveToFallback(Adva
             follower = DungeonFollowerState{};
             StallDungeonClear(botAI,
                 "Stuck near " + next->name + " — I have a path but movement isn't progressing. "
-                "I'll try to clear nearby mobs; use 'dc skip' if it persists.");
+                "I'll try to clear nearby mobs; use 'dc skip' if it persists.",
+                StallExit::NextBoss);
             return Step::ReturnFalse;
         }
         return Step::ReturnFalse;
@@ -2545,6 +2574,14 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
     if (PullOwnsTheTank(bot, context, "advance"))
         return false;
 
+    // The tick is taken, so that nothing below walks the tank either, and the stall
+    // reason stays: it is the offer itself.
+    if (DoorOfferHoldsTheTank(bot, context))
+    {
+        DcMovement::StopBot(bot, DcMovement::Stop::Soft);
+        return true;
+    }
+
     // ENCOUNTER-HOLD guard. Blackwing Lair, phase 1: the moment Grethok's anchor
     // clears, the next boss is Razorgore — and Razorgore is being walked egg to
     // egg by our own runner. Everything below treats a live boss as a thing to
@@ -2585,7 +2622,7 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
         // Mode stays enabled so `dc skip` is still reachable, but there is
         // nothing to skip from at this point — the next-boss value is empty
         // because every remaining boss is dead or already skipped.
-        LOG_INFO("playerbots.dungeonclear",
+        LOG_DEBUG("playerbots.dungeonclear",
                  "[DC:{}] advance: no next boss (all dead/skipped) -> stalling",
                  bot->GetName());
         StallDungeonClear(botAI,
@@ -2818,7 +2855,7 @@ bool DungeonClearAdvanceAction::Execute(Event /*event*/)
             // Put the tank back on the walked point it fell from; the stranded-member
             // recovery brings the party up to it.
             if (DungeonPathFollower::FellThroughFloor(bot->GetPositionZ(), skipped.z) &&
-                !bot->GetVehicle() && RouteIsForCurrentTarget(st.appr, st.next))
+                !bot->GetVehicle() && !DcHandsOn::Drives(bot) && RouteIsForCurrentTarget(st.appr, st.next))
             {
                 LOG_WARN("playerbots.dungeonclear",
                          "[DC:{}] fell through the floor: {:.1f}yd under route point "

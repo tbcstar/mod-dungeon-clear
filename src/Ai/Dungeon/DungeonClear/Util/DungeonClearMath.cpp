@@ -257,6 +257,11 @@ bool DungeonClearMath::ShouldYieldToEngageWalk(bool walkStamped, bool targetAliv
     return now - stampMs <= holdMs;
 }
 
+bool DungeonClearMath::ShouldStepIntoSight(bool melee, bool inLos, float dist, float attackRange)
+{
+    return melee && !inLos && dist <= attackRange;
+}
+
 bool DungeonClearMath::ShouldTagBossFromStandoff(bool walkRefused, bool botMoving, bool inLos,
                                                  float dist, float maxRange,
                                                  std::uint32_t refusedSinceMs, std::uint32_t now,
@@ -266,6 +271,15 @@ bool DungeonClearMath::ShouldTagBossFromStandoff(bool walkRefused, bool botMovin
         return false;
     // Unsigned difference: a getMSTime() wrap still measures the true elapsed time.
     return now - refusedSinceMs >= graceMs;
+}
+
+bool DungeonClearMath::ShouldLeaveBossHold(bool refusedForThisBoss, bool inLos,
+                                           std::uint32_t refusedSinceMs, std::uint32_t refusedLastMs,
+                                           std::uint32_t now, std::uint32_t graceMs)
+{
+    if (!refusedForThisBoss || inLos || refusedSinceMs == 0)
+        return false;
+    return now - refusedLastMs <= graceMs && now - refusedSinceMs >= graceMs;
 }
 
 bool DungeonClearMath::ShouldDropTrashSticky(bool haveFresh, bool freshIsSticky,

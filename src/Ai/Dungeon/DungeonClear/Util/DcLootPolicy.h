@@ -14,6 +14,7 @@
 class Player;
 class Creature;
 class PlayerbotAI;
+class Unit;
 struct DungeonBossInfo;
 
 class DcLootPolicy
@@ -160,6 +161,22 @@ public:
     static constexpr float kPendingBossLootRange = 100.0f;
     static constexpr uint32 kFinalLootWaitMs = 60u * 1000u;
     static std::string DescribePendingBossLoot(Player* driver, std::vector<DungeonBossInfo> const& bosses);
+
+    // A boss of the run died: his corpse goes on the loot list of every bot that loots.
+    // Stock lists a corpse when the bot attacks it and forgets it 30s later. After a
+    // longer fight only a look around at random found it again, and by then the tank
+    // had walked on: bosses were left with their loot. From the death hook, on the map's thread.
+    static void NoteBossCorpse(Unit* dead);
+    static constexpr bool ListsBossCorpse(bool runOn, bool paused, bool bossOfTheRun, bool botLoots)
+    {
+        return runOn && !paused && bossOfTheRun && botLoots;
+    }
+    // Free for all: stock bots loot nothing in a group unless AiPlayerbot.FreeMethodLoot
+    // is on. The tank would wait at a corpse nobody opens.
+    static constexpr bool BotsLootInGroup(bool freeForAll, bool freeMethodLoot)
+    {
+        return !freeForAll || freeMethodLoot;
+    }
 
 };
 

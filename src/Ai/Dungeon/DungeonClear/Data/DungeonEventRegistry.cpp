@@ -195,10 +195,24 @@ EventBuilder& EventBuilder::NoEncounterStart()
     return *this;
 }
 
+EventBuilder& EventBuilder::WaitPartyReady()
+{
+    if (!_ev.steps.empty())
+        _ev.steps.back().waitPartyReady = true;
+    return *this;
+}
+
 EventBuilder& EventBuilder::ReportUse()
 {
     if (!_ev.steps.empty())
         _ev.steps.back().reportUse = true;
+    return *this;
+}
+
+EventBuilder& EventBuilder::OnlyIfSpawned()
+{
+    if (!_ev.steps.empty())
+        _ev.steps.back().onlyIfSpawned = true;
     return *this;
 }
 
@@ -499,6 +513,13 @@ EventBuilder& EventBuilder::TeleportParty(float checkpointX, float checkpointY,
     return *this;
 }
 
+EventBuilder& EventBuilder::LandFacing(float orientation)
+{
+    if (!_ev.steps.empty())
+        _ev.steps.back().landFacing = orientation;
+    return *this;
+}
+
 // --- The event table ------------------------------------------------------
 // The rows themselves live one-file-per-dungeon under Data/Events/, each
 // exposing a Register<Dungeon>Events appender (declared in DungeonEventTables.h).
@@ -550,6 +571,7 @@ namespace
             RegisterGundrakEvents(t);
             RegisterMoltenCoreEvents(t);
             RegisterZulGurubEvents(t);
+            RegisterRagefireChasmEvents(t);
             RegisterVioletHoldEvents(t);
             RegisterBlackwingLairEvents(t);
             RegisterHallsOfStoneEvents(t);
@@ -608,6 +630,13 @@ std::vector<DungeonEvent const*> DungeonEventRegistry::Conditional(uint32 mapId,
         if (e.mapId == mapId && e.activation == EventActivation::Conditional &&
             DcGateMatches(e.gate, key))
             out.push_back(&e);
+    return out;
+}
+
+std::vector<DungeonEvent const*> DungeonEventRegistry::Opening(uint32 mapId, DcDiffKey key, uint32 bossEntry)
+{
+    std::vector<DungeonEvent const*> out = Conditional(mapId, key);
+    std::erase_if(out, [bossEntry](DungeonEvent const* ev) { return ev->panelGatesBossEntry != bossEntry; });
     return out;
 }
 

@@ -240,13 +240,13 @@ namespace
 
     bool HasLootTargetInProgress(AiObjectContext* context, Player* bot, Player* tank)
     {
-        if (!tank || tank == bot || tank->GetMapId() != bot->GetMapId())
+        if (!tank || tank == bot || tank->FindMap() != bot->FindMap())
             return false;
         LootObject target = context->GetValue<LootObject>(DcKey::Stock::LootTarget)->Get();
         if (target.guid.IsEmpty() || !target.IsLootPossible(bot))
             return false;
         WorldObject* const obj = ObjectAccessor::GetWorldObject(*bot, target.guid);
-        return obj && obj->GetMapId() == bot->GetMapId() &&
+        return obj && obj->FindMap() == bot->FindMap() &&
                tank->GetExactDist(obj) <= DC_LOOT_TARGET_TANK_RANGE;
     }
 }
@@ -931,7 +931,7 @@ bool DungeonClearFollowTankAction::Execute(Event /*event*/)
         uint32 sameMap = 0;
         if (Group* group = bot->GetGroup())
             for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
-                if (gref->GetSource() && gref->GetSource()->GetMapId() == bot->GetMapId())
+                if (gref->GetSource() && gref->GetSource()->FindMap() == bot->FindMap())
                     ++sameMap;
         followDist = std::max(followDist, DcFormation::RingRadius(sameMap, followDist));
     }
@@ -1072,10 +1072,21 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
     // point that sits behind the tank (and behind = toward the pack when the tank
     // faces camp on the drag-back). DC supplies the approach itself, clamped to
     // the camp side of the heal target, so "approach yes, never past the tank".
-    if (passive && isHealer)
+    //
+    // Out of a camp room it does so for the whole drag, released or not, and goes for
+    // the tank itself: the camp is out of the pack's sight, so the tank may be out of
+    // the healer's, which the stock target leaves out, and a slowed tank is long to come.
+    Player* const dragTank = isHealer ? DcLeaderSignal::CampRoomDragTank(bot) : nullptr;
+    if (isHealer && (passive || dragTank))
     {
-        Unit* const healTarget = AI_VALUE(Unit*, DcKey::Stock::PartyToHeal);
-        uint8 const lowestPct = AI_VALUE2(uint8, DcKey::Stock::Health, DcKey::Stock::PartyToHeal);
+        Unit* healTarget = AI_VALUE(Unit*, DcKey::Stock::PartyToHeal);
+        uint8 lowestPct = AI_VALUE2(uint8, DcKey::Stock::Health, DcKey::Stock::PartyToHeal);
+        if (dragTank && dragTank->IsAlive() && dragTank->FindMap() == bot->FindMap() &&
+            (!healTarget || dragTank->GetHealthPct() <= float(lowestPct)))
+        {
+            healTarget = dragTank;
+            lowestPct = uint8(dragTank->GetHealthPct());
+        }
         if (healTarget && lowestPct < DC_PB_CONFIG(AlmostFullHealth, almostFullHealth))
         {
             float const healRange = botAI->GetRange("heal");
@@ -1093,10 +1104,17 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
             // heal range on the CAMP side of the target. Own the tick (don't let
             // the camp slot yank it straight back) and use MOVEMENT_COMBAT so it
             // wins over any stale combat mover.
-            Position const approach =
-                DcPullPlanner::ComputeHealApproach(bot, healTarget, camp, healRange);
+            Position const approach = dragTank
+                ? DcPullPlanner::ComputeHealApproachInSight(bot, healTarget, camp, healRange)
+                : DcPullPlanner::ComputeHealApproach(bot, healTarget, camp, healRange);
             if (bot->GetExactDist(&approach) > DC_PULL_SLOT_RADIUS)
             {
+                if (dragTank)
+                {
+                    // Not a recall losing ground: the next one is measured afresh.
+                    DcPullContext& own = context->GetValue<DcPullContext&>(DcKey::PullContext)->Get();
+                    own.campHoldClosest = own.campHoldBest = 0.0f;
+                }
                 DcMoveTo(bot->GetMapId(), approach.GetPositionX(), approach.GetPositionY(),
                        approach.GetPositionZ(), /*idle*/ false, /*react*/ false,
                        /*normal_only*/ false, /*exact_waypoint*/ false,
@@ -1190,7 +1208,7 @@ bool DungeonClearCampHoldActionBase::Execute(Event /*event*/)
         if (Unit* const fightTarget =
                 context->GetValue<Unit*>(DcKey::Stock::CurrentTarget)->Get())
         {
-            if (fightTarget->IsAlive() && fightTarget->GetMapId() == bot->GetMapId() &&
+            if (fightTarget->IsAlive() && fightTarget->FindMap() == bot->FindMap() &&
                 bot->IsValidAttackTarget(fightTarget))
             {
                 float const reach =
@@ -1506,7 +1524,7 @@ namespace
         float bestDist = 0.0f;
         auto consider = [&](Unit* u)
         {
-            if (!u || !u->IsAlive() || u->GetMapId() != bot->GetMapId())
+            if (!u || !u->IsAlive() || u->FindMap() != bot->FindMap())
                 return;
             if (!bot->IsValidAttackTarget(u))
                 return;
@@ -1569,7 +1587,7 @@ namespace
                 Player* m = ref->GetSource();
                 if (!m || m == bot || !m->IsAlive() || !m->IsInCombat())
                     continue;
-                if (m->GetMapId() != bot->GetMapId())
+                if (m->FindMap() != bot->FindMap())
                     continue;
                 if (leader && m->GetExactDist2d(leader) > reach)
                     continue;  // keep it the tank's fight, not a far straggler's
@@ -1608,7 +1626,7 @@ bool DungeonClearAssistCampActionBase::Execute(Event /*event*/)
         // the party changed floors — must not keep its grip merely by being there;
         // that is the one route left by which an unreachable mob could still reach
         // the approach code.
-        if (cur->IsAlive() && cur->GetMapId() == bot->GetMapId() &&
+        if (cur->IsAlive() && cur->FindMap() == bot->FindMap() &&
             bot->IsValidAttackTarget(cur) &&
             cur->GetExactDist2d(leader) <=
                 DcSettings::GetFloat(bot, "PartyMaxSpread") * 1.5f &&
@@ -1629,7 +1647,7 @@ bool DungeonClearAssistCampActionBase::Execute(Event /*event*/)
         // The player's own target first: "the Main Tank hits X, the DPS come onto X".
         if (human)
             if (Unit* victim = human->GetVictim(); victim && victim->IsAlive() &&
-                victim->GetMapId() == bot->GetMapId() && bot->IsValidAttackTarget(victim) &&
+                victim->FindMap() == bot->FindMap() && bot->IsValidAttackTarget(victim) &&
                 DcTickMemoAccess::LevelReachable(bot, context, victim) &&
                 !approach.AssistGivenUp(victim->GetGUID(), now))
                 target = victim;
@@ -2375,12 +2393,66 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
     float bestTargetDist = 0.0f;
     Player* nearestFighter = nullptr;
     float bestFighterDist = 0.0f;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+
+    // Only bots beyond the party spread are fighting: go to the enemy that is on one
+    // of them, if nothing asleep would wake on the way. The enemy the tank set out for
+    // stays under these rules to the end, because the ordinary assist takes over
+    // inside the spread and looks at neither doors nor packs.
+    Unit* farEnemy = _farFight.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*bot, _farFight);
+    bool const underWay = farEnemy && DcLeaderSignal::IsOnAGroupBot(bot, farEnemy);
+    if (!underWay)
+    {
+        _farFight.Clear();
+        farEnemy = DcLeaderSignal::FarFightTarget(bot);
+        Unit* const attacked = farEnemy ? farEnemy->GetVictim() : nullptr;
+        _farMaxWalk = attacked && bot->GetExactDist2d(attacked) > DC_LEADER_ASSIST_FAR_RANGE
+                          ? DC_LEADER_ASSIST_LONG_CALL_WALK
+                          : DC_LEADER_ASSIST_FAR_WALK;
+    }
+    Unit* leftAlone = nullptr;
+    if (farEnemy)
+    {
+        uint32 const now = getMSTime();
+        if (!_farCheckMs || getMSTimeDiff(_farCheckMs, now) >= DC_LEADER_ASSIST_FAR_CHECK_MS)
+        {
+            _farCheckMs = now ? now : 1u;
+            _farClear = DcTargeting::FightWay(bot, farEnemy, /*nearFight*/ false, _farMaxWalk) == DcFarFight::Way::Clear
+                            ? farEnemy->GetGUID()
+                            : ObjectGuid::Empty;
+        }
+        if (_farClear == farEnemy->GetGUID())
+        {
+            _farFight = farEnemy->GetGUID();
+            target = farEnemy;
+        }
+    }
+    // The way has closed, or that fight is over while another one calls: end the walk
+    // here. The rungs below would let it run on for a few ticks, through the door or
+    // the pack that closed it.
+    if (_farWalk.MustStop(/*wayFree*/ target != nullptr))
+    {
+        DC_PULL_TRACE("[DC:{}] far fight: walk ended -> stopping", bot->GetName());
+        DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+        _walkMs = 0;
+    }
+    if (farEnemy && !target)
+    {
+        _walkMs = 0;
+        // Stay, unless another fight is near the tank: that one is the ordinary
+        // assist's, which must not walk to this enemy or to the bot it is on.
+        if (!underWay || !DcLeaderSignal::IsFightNearTank(bot))
+            return false;
+        leftAlone = farEnemy;
+    }
+
+    for (GroupReference* ref = target ? nullptr : group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
         if (!member || member == bot || !member->IsAlive())
             continue;
-        if (member->GetMapId() != bot->GetMapId() || !member->IsInCombat())
+        if (leftAlone && leftAlone->GetVictim() == member)
+            continue;
+        if (member->FindMap() != bot->FindMap() || !member->IsInCombat())
             continue;
 
         float const md = bot->GetExactDist2d(member);
@@ -2412,7 +2484,7 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
         DcTargeting::CollectCombatHolders(member, holders);
         for (Unit* a : holders)
         {
-            if (!a || !a->IsAlive() || a->GetMapId() != bot->GetMapId())
+            if (!a || a == leftAlone || !a->IsAlive() || a->FindMap() != bot->FindMap())
                 continue;
             if (!bot->IsValidAttackTarget(a))
                 continue;
@@ -2474,12 +2546,17 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
                           "to the driving ladder",
                           bot->GetName(), bestFighterDist,
                           latched ? " (still inside the release band)" : "");
+            _walkMs = 0;
             return false;
         }
         _colocatedFighter.Clear();
     }
 
     Unit* const moveTo = target ? target : static_cast<Unit*>(nearestFighter);
+    float const distance = bot->GetExactDist(moveTo);
+    float const attackRange = botAI->IsMelee(bot)
+        ? (bot->GetCombatReach() + moveTo->GetCombatReach() + 1.0f)
+        : (botAI->GetRange("spell") - CONTACT_DISTANCE);
 
     // Take threat ONLY once the pack is in sight. Force-combating while still out of
     // LOS would flip the tank into its combat engine next tick — where THIS
@@ -2488,8 +2565,14 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
     // we just keep walking toward the fight (the trigger re-fires every tick and
     // drives us on); the instant we round the corner into sight we commit, and stock
     // combat / the tank rotation close the final gap and hold the pack.
-    if (target && bot->IsWithinLOSInMap(target))
+    //
+    // A far fight is different: the combat engine looks at neither doors nor packs, so
+    // the tank keeps this walk, checked all along, up to the last few yards.
+    bool const closeEnough = target != farEnemy || distance <= attackRange + DC_COMBAT_APPROACH_RANGE;
+    if (target && closeEnough && bot->IsWithinLOSInMap(target))
     {
+        _walkMs = 0;
+        _farWalk = {};
         bot->SetSelection(target->GetGUID());
         context->GetValue<Unit*>(DcKey::Stock::CurrentTarget)->Set(target);
         if (!bot->IsInCombat())
@@ -2509,13 +2592,32 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
         return true;
     }
 
+    // An ordinary assist out of sight: 19yd through a wall was 185yd on foot, and the
+    // first steps woke the boss the tank was waiting at. On a clock whatever the enemy,
+    // so that a changing pick does not cost a path a tick.
+    if (moveTo != farEnemy && !bot->IsWithinLOSInMap(moveTo))
+    {
+        uint32 const now = getMSTime();
+        if (!_nearCheckMs || getMSTimeDiff(_nearCheckMs, now) >= DC_LEADER_ASSIST_FAR_CHECK_MS)
+        {
+            _nearCheckMs = now ? now : 1u;
+            _nearWayOpen = DcFarFight::NearFightMayBeWalkedTo(DcTargeting::FightWay(bot, moveTo, /*nearFight*/ true));
+        }
+        DcFarFight::NearStep const step = _nearRefusal.Next(_nearWayOpen, target != nullptr, now, DC_LEADER_ASSIST_STAND_MS,
+                                                            DC_LEADER_ASSIST_STAND_FORGET_MS);
+        if (step != DcFarFight::NearStep::Walk)
+        {
+            bool const stand = step == DcFarFight::NearStep::Stand;
+            if (_walkMs || (stand && bot->isMoving()))
+                DcMovement::StopBot(bot, DcMovement::Stop::Hold);
+            _walkMs = 0;
+            return stand;
+        }
+    }
+
     // Band the approach exactly as the follower assist / regroup do: COMBAT only on
     // the final close leg, NORMAL beyond, so on a long run back the tank stops and
     // fights anything it pulls en route instead of plowing a mob train to the fight.
-    float const distance = bot->GetExactDist(moveTo);
-    float const attackRange = botAI->IsMelee(bot)
-        ? (bot->GetCombatReach() + moveTo->GetCombatReach() + 1.0f)
-        : (botAI->GetRange("spell") - CONTACT_DISTANCE);
     MovementPriority const prio =
         (distance <= attackRange + DC_COMBAT_APPROACH_RANGE)
             ? MovementPriority::MOVEMENT_COMBAT
@@ -2528,11 +2630,23 @@ bool DungeonClearLeaderAssistAction::Execute(Event /*event*/)
 
     // Report the move's own verdict rather than discarding it. A refused move is a
     // tick this rung did not use, and claiming it anyway is what let the co-located
-    // case above spin forever; the same claim on any other refusal (no path, a
-    // duplicate order) would sit on the ladder just as hard.
-    return DcMoveTo(moveTo->GetMapId(), moveTo->GetPositionX(), moveTo->GetPositionY(),
-                    moveTo->GetPositionZ(), /*idle*/ false, /*react*/ false,
-                    /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    // case above spin forever; the same claim on a move with no path would sit on
+    // the ladder just as hard.
+    //
+    // The one refusal that is not a wasted tick is "already walking there": give
+    // that tick away and Advance, one rung down, holds at the boss and stops the
+    // tank. It then covered 3.5yd in two seconds beside a boss it had not pulled.
+    bool const moved = DcMoveTo(moveTo->GetMapId(), moveTo->GetPositionX(), moveTo->GetPositionY(),
+                                moveTo->GetPositionZ(), /*idle*/ false, /*react*/ false,
+                                /*normal_only*/ false, /*exact_waypoint*/ false, prio);
+    uint32 const now = getMSTime();
+    uint32 const sinceWalk = _walkMs ? getMSTimeDiff(_walkMs, now) : DC_LEADER_ASSIST_WALK_MS;
+    bool const owns = DungeonClearMath::LeaderAssistOwnsTheWalk(moved, bot->isMoving(), sinceWalk,
+                                                                DC_LEADER_ASSIST_WALK_MS);
+    _walkMs = owns ? (now ? now : 1u) : 0;
+    if (owns && farEnemy && target == farEnemy)
+        _farWalk.Going();
+    return owns;
 }
 
 namespace
@@ -2653,7 +2767,7 @@ bool DungeonClearRezPartyAction::Execute(Event /*event*/)
             rezAction = known->SpellName[0];
 
     Player* target = ObjectAccessor::FindPlayer(targetGuid);
-    if (!target || !target->isDead() || target->GetMapId() != bot->GetMapId())
+    if (!target || !target->isDead() || target->FindMap() != bot->FindMap())
         return false;  // vanished between trigger and action — re-elect next tick
 
     // FINISH THE REZ WE ALREADY LANDED.

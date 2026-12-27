@@ -500,7 +500,7 @@ TEST(BossRosterRegistryTest, DeadminesAnchorsSneedOnTheShredder)
     EXPECT_LT(shredderIdx, gilnidIdx);
 }
 
-// A roster that already derives the Shredder (a fork whose encounter row credits
+// A roster that already derives the Shredder (a core whose encounter row credits
 // 642 for bit 1) must still list it exactly once.
 TEST(BossRosterRegistryTest, DeadminesShredderIsNeverListedTwice)
 {
@@ -1027,6 +1027,26 @@ TEST(BossRosterRegistryTest, InheritResolvesBeforeRemoval)
     EXPECT_EQ(Find(out, 3977), nullptr);
 }
 
+// Plugger is credited under 14, but under no number at all on Mythic: there is
+// nothing to inherit, and his default 0 is Gerstahn's.
+TEST(BossRosterRegistryTest, ABossWithNothingToInheritHasNoNumberOfItsOwn)
+{
+    constexpr uint32 PLUGGER = 9499;
+    DungeonBossInfo const* p = nullptr;
+    std::vector<DungeonBossInfo> const normal = BossRosterRegistry::Apply(
+        230, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL),
+        {Boss(9018, 0, "High Interrogator Gerstahn", 230), Boss(PLUGGER, 14, "Plugger", 230)});
+    ASSERT_NE(p = Find(normal, PLUGGER), nullptr);
+    EXPECT_EQ(p->encounterIndex, 14u);
+    EXPECT_FALSE(p->sharedIndex);
+
+    std::vector<DungeonBossInfo> const mythic = BossRosterRegistry::Apply(
+        230, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_EPIC), {Boss(9018, 0, "High Interrogator Gerstahn", 230)});
+    ASSERT_NE(p = Find(mythic, PLUGGER), nullptr);
+    EXPECT_TRUE(p->sharedIndex);
+    EXPECT_GE(p->encounterIndex, 32u);  // a shared 0 would hide Gerstahn's kill
+}
+
 // Wailing Caverns: the Mutanus finale. The Disciple/escort OBJECTIVE (eventId 2)
 // and the summoned Mutanus BOSS both key at 7 (after Verdan's bit 6); the
 // objective-before-boss tie-break puts the escort FIRST, then Mutanus. Mutanus is
@@ -1304,6 +1324,40 @@ TEST(BossRosterRegistryTest, MaraudonDropsRotgrip)
     DungeonBossInfo const* princess = Find(out, 12201);
     ASSERT_NE(princess, nullptr);
     EXPECT_EQ(princess->encounterIndex, 7u);
+}
+
+// --- Apply: Razorfen Kraul takes the two Mythic bosses on the way ---------
+
+TEST(BossRosterRegistryTest, KraulTakesTheMythicBossesOnTheWay)
+{
+    std::vector<DungeonBossInfo> const normal = {
+        Boss(6168, 0, "Roogug", 47),
+        Boss(4424, 1, "Aggem Thorncurse", 47),
+        Boss(4428, 2, "Death Speaker Jargba", 47),
+        Boss(4420, 3, "Overlord Ramtusk", 47),
+        Boss(4421, 4, "Charlga Razorflank", 47),
+        Boss(4422, 5, "Agathelos the Raging", 47),
+    };
+    std::vector<DungeonBossInfo> mythic = normal;
+    mythic.push_back(Boss(4425, 6, "Blind Hunter", 47));
+    mythic.push_back(Boss(4842, 7, "Earthcaller Halmgar", 47));
+
+    std::vector<DungeonBossInfo> const same =
+        BossRosterRegistry::Apply(47, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_NORMAL), normal);
+    ASSERT_EQ(same.size(), normal.size());
+    for (size_t i = 0; i < same.size(); ++i)
+        EXPECT_EQ(same[i].entry, normal[i].entry) << "slot " << i;
+
+    std::vector<DungeonBossInfo> const out =
+        BossRosterRegistry::Apply(47, DcDiffKey::Dungeon(DUNGEON_DIFFICULTY_EPIC), mythic);
+    uint32 const expected[] = {6168, 4424, 4428, 4420, 4842, 4421, 4425, 4422};
+    ASSERT_EQ(out.size(), std::size(expected));
+    for (size_t i = 0; i < out.size(); ++i)
+        EXPECT_EQ(out[i].entry, expected[i]) << "slot " << i;
+
+    // Only the order: each keeps the number its kill is recorded under.
+    EXPECT_EQ(Find(out, 4842)->encounterIndex, 7u);
+    EXPECT_EQ(Find(out, 4422)->encounterIndex, 5u);
 }
 
 // --- Apply: Dire Maul North drops Cho'Rush -------------------------------
