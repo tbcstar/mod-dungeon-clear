@@ -849,17 +849,17 @@ TEST(DcDungeonQueueFillPlanner, ThresholdOfOneMeansNoOneElseOnline)
 TEST(DcDungeonQueueFillPlanner, FailureNoticeCarriesThePlayerReason)
 {
     EXPECT_EQ(FailureNotice(NoProposalIn(120)),
-    "|cffff8000[地下城查找器]|r 这次没能填满你的队伍（120 秒内没有队伍提案）"
-    " —— 你仍排在正常队列中。");
+    "|cffff8000[Dungeon Finder]|r Could not fill your group this time (no group proposal in 120 s)"
+    " — you are still queued normally.");
     EXPECT_EQ(FailureNotice(""),
-    "|cffff8000[地下城查找器]|r 这次没能填满你的队伍 —— 你仍排在正常队列中。");
+    "|cffff8000[Dungeon Finder]|r Could not fill your group this time — you are still queued normally.");
 }
 
 TEST(DcDungeonQueueFillPlanner, NoBotForRoleNamesTheRoleInPlainWords)
 {
-    EXPECT_EQ(NoBotForRole("tank"), "没机器人能担任坦克");
-    EXPECT_EQ(NoBotForRole("heal"), "没机器人能担任治疗");
-    EXPECT_EQ(NoBotForRole("dps"), "没机器人能担任输出");
+    EXPECT_EQ(NoBotForRole("tank"), "no bot can play tank");
+    EXPECT_EQ(NoBotForRole("heal"), "no bot can play healer");
+    EXPECT_EQ(NoBotForRole("dps"), "no bot can play damage");
 }
 
 // Self-found: the factory keeps a reserve bot's level, so only one already in
@@ -872,8 +872,8 @@ TEST(DcDungeonQueueFillPlanner, SelfFoundReserveMustAlreadyBeInTheBand)
     EXPECT_TRUE(ReserveLevelFits(true, 23, 18, 23));
     EXPECT_TRUE(ReserveLevelFits(false, 1, 18, 23));
     EXPECT_EQ(FailureNotice(NoSelfFoundBotInBand(18, 23)),
-              "|cffff8000[地下城查找器]|r 这次没能填满你的队伍（这是自给自足模式的服务器，后备池里没有 18 到 23 级的机器人）"
-              " —— 你仍排在正常队列中。");
+              "|cffff8000[Dungeon Finder]|r Could not fill your group this time (this is a self-found realm and no "
+              "reserve bot is between level 18 and 23) — you are still queued normally.");
 }
 
 // The core let the player in: his own level is in the band, whatever his client's table says.

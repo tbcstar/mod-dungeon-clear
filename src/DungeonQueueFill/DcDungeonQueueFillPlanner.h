@@ -217,18 +217,18 @@ namespace DcDungeonQueueFillPlanner
     // sentence. Pure, for the tests.
     inline std::string FailureNotice(std::string const& reason)
     {
-        std::string out = "|cffff8000[地下城查找器]|r 这次没能填满你的队伍";
+        std::string out = "|cffff8000[Dungeon Finder]|r Could not fill your group this time";
         if (!reason.empty())
-            out += "（" + reason + "）";
-        out += " —— 你仍排在正常队列中。";
+            out += " (" + reason + ")";
+        out += " — you are still queued normally.";
         return out;
     }
 
     // "no bot can play tank" from a role token ("tank" | "heal" | "dps").
     inline std::string NoBotForRole(std::string const& role)
     {
-        std::string const word = role == "heal" ? "治疗" : role == "dps" ? "输出" : role == "tank" ? "坦克" : role;
-        return "没机器人能担任" + word;
+        std::string const word = role == "heal" ? "healer" : role == "dps" ? "damage" : role == "tank" ? "tank" : role;
+        return "no bot can play " + word;
     }
 
     // The levels every one of `dungeons` (lowest, highest) takes. The core let the player in, so his own level is always
@@ -286,14 +286,14 @@ namespace DcDungeonQueueFillPlanner
     // "this is a self-found realm and no reserve bot is between level 18 and 23".
     inline std::string NoSelfFoundBotInBand(std::uint32_t lo, std::uint32_t hi)
     {
-        return "这是自给自足模式的服务器，后备池里没有 " + std::to_string(lo) + " 到 " + std::to_string(hi) +
-               " 级的机器人";
+        return "this is a self-found realm and no reserve bot is between level " + std::to_string(lo) + " and " +
+               std::to_string(hi);
     }
 
     // "no group proposal in 120 s".
     inline std::string NoProposalIn(std::uint32_t seconds)
     {
-        return std::to_string(seconds) + " 秒内没有队伍提案";
+        return "no group proposal in " + std::to_string(seconds) + " s";
     }
 
     // Role token -> the single role bit. kRoleNone for an unknown token.

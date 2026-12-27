@@ -6,6 +6,7 @@
 
 #include "gtest/gtest.h"
 
+using DcChatText::CHINESE;
 using DcChatText::FRENCH;
 using DcChatText::GERMAN;
 using DcChatText::In;
@@ -44,6 +45,20 @@ TEST(DcChatText, SpeaksForTheDungeonFinder)
               "proposition de groupe en 120 s). Tu restes dans la file normale.");
 }
 
+// A Chinese client reads the same lines in Simplified Chinese, the numbers and names kept as they are.
+TEST(DcChatText, SpeaksChinese)
+{
+    EXPECT_EQ(In("Dungeon clear paused.", CHINESE), "副本清扫已暂停。");
+    EXPECT_EQ(In("Waiting for Bob, 42 yards away.", CHINESE), "正在等 Bob，还有 42 码。");
+    EXPECT_EQ(In("|cffff8000[Dungeon Finder]|r Could not fill your group this time (no group proposal in 120 s) "
+                 "\xe2\x80\x94 you are still queued normally.", CHINESE),
+              "|cffff8000[地下城查找器]|r 这次没能填满你的队伍（120 秒内没有队伍提案） —— 你仍排在正常队列中。");
+    EXPECT_EQ(In("Thrall (from your guild) joined your group and keeps its own level and gear.", CHINESE),
+              "Thrall（来自你的公会）加入了你的队伍，将保持自己的等级和装备。");
+    EXPECT_EQ(In("Jaina (from <Kirin Tor>) joined your group and keeps its own level and gear.", CHINESE),
+              "Jaina（来自 <Kirin Tor>）加入了你的队伍，将保持自己的等级和装备。");
+}
+
 // Every line has as many gaps in each language, and is reached: no line before it takes its text.
 TEST(DcChatText, EveryLineIsReached)
 {
@@ -64,7 +79,10 @@ TEST(DcChatText, EveryLineIsReached)
     {
         EXPECT_EQ(gaps(line.english), gaps(line.french)) << line.english;
         EXPECT_EQ(gaps(line.english), gaps(line.german)) << line.english;
+        EXPECT_EQ(gaps(line.english), gaps(line.chinese)) << line.english;
+        EXPECT_FALSE(line.chinese.empty()) << line.english;
         EXPECT_EQ(In(fill(std::string(line.english)), FRENCH), fill(std::string(line.french))) << line.english;
         EXPECT_EQ(In(fill(std::string(line.english)), GERMAN), fill(std::string(line.german))) << line.english;
+        EXPECT_EQ(In(fill(std::string(line.english)), CHINESE), fill(std::string(line.chinese))) << line.english;
     }
 }

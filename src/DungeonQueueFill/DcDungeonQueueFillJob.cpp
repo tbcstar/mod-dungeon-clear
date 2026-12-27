@@ -320,7 +320,7 @@ void DcDungeonQueueFillJob::TickObserved()
     }
 
     if (_stageMs >= SetupTimeoutMs())
-        Release("queue never reached QUEUED", /*notifyPlayer*/ true, "你的排队没有开始");
+        Release("queue never reached QUEUED", /*notifyPlayer*/ true, "your queue did not start");
 }
 
 std::vector<DcDungeonQueueFillPlanner::Human> DcDungeonQueueFillJob::ReadHumans() const
@@ -954,7 +954,8 @@ void DcDungeonQueueFillJob::ClaimWorldBots(Slot const* lastResort)
         bool const fromPlayerGuild = want.playerGuildId != 0 && bot->GetGuildId() == want.playerGuildId;
         Guild const* const guild = bot->GetGuildId() ? sGuildMgr->GetGuildById(bot->GetGuildId()) : nullptr;
         ChatHandler(player->GetSession())
-            .SendSysMessage(JoinNotice(slot.name, fromPlayerGuild, guild ? guild->GetName() : ""));
+            .SendSysMessage(DcStatusPublisher::ForPlayer(
+                player, JoinNotice(slot.name, fromPlayerGuild, guild ? guild->GetName() : "")));
         taken += (taken.empty() ? "" : ", ") + slot.name + " (" + slot.plan.role + ")";
     }
 
@@ -1126,7 +1127,7 @@ void DcDungeonQueueFillJob::TickLoggingIn()
     if (_stageMs >= SetupTimeoutMs())
         Release("bots did not finish logging in (pool contention, MaxAddedBots cap, "
                 "or a login failure — see the server log)", /*notifyPlayer*/ true,
-                "机器人登录耗时过长");
+                "the bots took too long to log in");
 }
 
 // Put every bot down in its faction's capital before anything else touches it.
@@ -1199,7 +1200,7 @@ void DcDungeonQueueFillJob::TickEvicting()
     if (_stageMs >= SetupTimeoutMs())
         Release("bots could not be moved out to a capital city (a bot stuck mid-teleport, or a "
                 "world DB with no Stormwind/Orgrimmar game_tele row)",
-                /*notifyPlayer*/ true, "机器人没能集合");
+                /*notifyPlayer*/ true, "the bots could not be gathered");
 }
 
 // One factory roll per world tick, under the realm-wide ration shared with the
@@ -1209,7 +1210,7 @@ void DcDungeonQueueFillJob::TickProvisioning()
 {
     if (_stageMs >= SetupTimeoutMs())
     {
-        Release("provisioning timed out", /*notifyPlayer*/ true, "准备机器人耗时过长");
+        Release("provisioning timed out", /*notifyPlayer*/ true, "setting up the bots took too long");
         return;
     }
 
@@ -1344,7 +1345,7 @@ void DcDungeonQueueFillJob::TickSanitizing()
 {
     if (_stageMs >= SetupTimeoutMs())
     {
-        Release("sanitizing timed out", /*notifyPlayer*/ true, "准备机器人耗时过长");
+        Release("sanitizing timed out", /*notifyPlayer*/ true, "setting up the bots took too long");
         return;
     }
 
@@ -1491,7 +1492,7 @@ void DcDungeonQueueFillJob::TickQueueing()
                 return;
             }
         Release("bots would not enter the queue (their own lock maps refused every dungeon)",
-                /*notifyPlayer*/ true, "机器人被锁在这些副本之外");
+                /*notifyPlayer*/ true, "the bots are locked out of these dungeons");
     }
 }
 
@@ -1610,7 +1611,7 @@ void DcDungeonQueueFillJob::TickWaiting()
         _sawProposal = false;
         if (++_proposalFailures > 1)
         {
-            Release("the proposal failed twice", /*notifyPlayer*/ true, "组队提案连续失败两次");
+            Release("the proposal failed twice", /*notifyPlayer*/ true, "the group proposal failed twice");
             return;
         }
         LOG_INFO("playerbots.dungeonclear.queuefill",
