@@ -466,6 +466,15 @@ class DungeonClearFollowTankAction : public DcMovementAction
 public:
     DungeonClearFollowTankAction(PlayerbotAI* botAI) : DcMovementAction(botAI, "dungeon clear follow tank") {}
     bool Execute(Event event) override;
+
+private:
+    // The loot target is a boss chest out of reach: walk to a spot beside it. True while
+    // that walk is on. False when there is nothing to walk to or no move was issued; the
+    // stock loot pipeline then has the tick, as for a corpse.
+    bool WalkToEncounterChest();
+
+    ObjectGuid chestWalk;         // the boss chest the last walk was issued for
+    uint32 chestRefusalLogMs{0};  // when a refused walk was last logged
 };
 
 // ALL bots, non-combat — paired with DungeonClearRezPartyTrigger (which fires
